@@ -17,3 +17,15 @@ Fresh-process imports completed, `pip check` found no conflicts, and live infere
 
 **Why might FAQ retrieval abstain after finding a close semantic match?**
 Similarity ranks candidates. A question about total repair cost might rank an inspection-fee entry highly, but that entry supports only the inspection fee. The reply must stay within the source's scope or go to a human.
+
+**How do two simultaneous slot claims resolve?**
+The scheduler locks technician slot rows before deciding availability. A waiting claimant reads committed availability after the first transaction releases the lock. The partial unique index also rejects a direct SQL write that attempts a second active booking. The contention test checks `pg_blocking_pids` to prove the transactions overlapped.
+
+**What proves rescheduling is atomic?**
+The test forces the waitlist insert to fail after the visit update through a temporary PostgreSQL check constraint inside a disposable schema. The original slot, visit status, and waitlist state survive the rollback.
+
+**Why does a review visit still occupy a slot?**
+Review represents uncertainty about dispatch. The reservation remains in the partial index until a confirmed replacement or cancellation releases it. The schedule marks only confirmed visits dispatch-ready.
+
+**How does opting out affect waitlist promotion?**
+Promotion locks and checks the customer row before selecting the oldest eligible entry. An opt-out that commits first excludes the customer. An existing reservation keeps its status because recording an opt-out changes contact preferences.

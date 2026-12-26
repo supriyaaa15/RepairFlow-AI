@@ -1,6 +1,6 @@
 # RepairFlow AI
 
-RepairFlow AI is a text simulation of repair-visit confirmation and scheduling for the Shramii AI/ML internship assignment. The current milestone covers environment setup and service checks.
+RepairFlow AI is a text simulation of repair-visit confirmation and scheduling for the Shramii AI/ML internship assignment. The current implementation covers service checks, mock database setup, and deterministic scheduling.
 
 ## Local setup
 
@@ -14,7 +14,7 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 notepad .env
 ```
 
-Fill `DATABASE_URL` with an authorized PostgreSQL connection string, and add `GROQ_API_KEY` and `LANGSMITH_API_KEY` locally. Keep the `.env` file private. The smoke check uses a read-only PostgreSQL query. Use a dedicated RepairFlow database for the later schema and seed steps.
+Fill `DATABASE_URL` with an authorized PostgreSQL connection string for a database where the role can create project schemas. Add `GROQ_API_KEY` and `LANGSMITH_API_KEY` locally for the provider smoke checks. Keep the `.env` file private. Seeding and tests require only the two database connections.
 
 Start Docker Desktop in Linux container mode and run:
 
@@ -24,6 +24,27 @@ docker --context desktop-linux compose up -d mongo
 ```
 
 MongoDB uses a named volume and listens on `127.0.0.1:27017` for this local mock demo. Use `--only postgres`, `--only mongo`, `--only groq`, or `--only langsmith` to check an individual service. The Groq check compares structured fields for two mock replies. The LangSmith check submits and reads back one mock trace in the configured project. Any missing credential or failed check produces a nonzero exit code.
+
+## Seed, schedule, and test
+
+```powershell
+.\.venv\Scripts\python.exe -m repairflow seed
+.\.venv\Scripts\python.exe -m repairflow schedule
+.\.venv\Scripts\python.exe -m repairflow handoffs
+.\.venv\Scripts\python.exe -m pytest -q
+```
+
+The seed creates 10 held visits, 3 technicians, 15 one-hour slots, and 4 consenting waitlist entries in `repairflow_demo`. Repeating the seed for the same service date preserves mutations. `seed --reset` explicitly replaces the mock PostgreSQL data in that schema, for example after the service date advances. Run a reset when the simulator is idle. Existing MongoDB audit records are preserved, and PostgreSQL continues the visit ID sequence. Tests create and clean up their own disposable PostgreSQL schemas and MongoDB collections.
+
+PostgreSQL owns bookings, customer contact preferences, and call event IDs, where constraints and transactions protect the schedule. To run the [technician schedule query](sql/tomorrow_schedule.sql) directly, set the SQL session's `search_path` to `repairflow_demo`. The query shows held and review visits with `dispatch_ready = false`. The demo uses 09:00–14:00 in Asia/Kolkata, with one active visit per customer per service day. Rescheduling uses an explicit replacement slot on the same day. Cancelled rows remain available as history.
+
+Cancellation and successful moves try to fill the released slot with the earliest matching waitlist entry in the same transaction. Eligible customers must have opted in to automatic booking for that hour, have no opt-out, and have no active booking that day. The customer whose visit just changed is excluded from its released slot. Recording an opt-out leaves any existing reservation in place.
+
+MongoDB stores a flexible snapshot of each call with transcript turns, extracted JSON, decision logs, and handoff details. To find review cases, run the following in the MongoDB database named by `MONGODB_URI`:
+
+```javascript
+db.call_runs.find({ "handoff.required": true }, { visit_id: 1, handoff: 1 })
+```
 
 ## Troubleshooting
 
