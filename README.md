@@ -1,6 +1,6 @@
 # RepairFlow AI
 
-RepairFlow AI is a text simulation of repair-visit confirmation and scheduling for the Shramii AI/ML internship assignment. The current implementation includes the mock databases, scheduling functions, keypad simulator, and bilingual detail extraction.
+RepairFlow AI is a text simulation of repair-visit confirmation and scheduling for the Shramii AI/ML internship assignment. LangGraph connects the keypad simulator, bilingual detail extraction, deterministic scheduling, and the audit record.
 
 ## Local setup
 
@@ -34,7 +34,7 @@ MongoDB uses a named volume and listens on `127.0.0.1:27017` for this local mock
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-The seed creates 10 held visits, 3 technicians, 15 one-hour slots, and 4 consenting waitlist entries in `repairflow_demo`. Repeating the seed for the same service date preserves mutations. `seed --reset` explicitly replaces the mock PostgreSQL data in that schema, for example after the service date advances. Run a reset when the simulator is idle. Existing MongoDB audit records are preserved, and PostgreSQL continues the visit ID sequence. Tests create and clean up their own disposable PostgreSQL schemas and MongoDB collections.
+The seed creates 10 held visits, 3 technicians, 15 one-hour slots, and 4 consenting waitlist entries in `repairflow_demo`. Repeating the seed for the same service date preserves mutations. `seed --reset` explicitly replaces the mock bookings and call events in that schema, for example after the service date advances. Run a reset when the simulator is idle. The attempt ledger and MongoDB snapshots retain historical results, and PostgreSQL continues the visit ID sequence. Tests create and clean up their own disposable PostgreSQL schemas and MongoDB collections.
 
 PostgreSQL owns bookings, customer contact preferences, and call event IDs, where constraints and transactions protect the schedule. To run the [technician schedule query](sql/tomorrow_schedule.sql) directly, set the SQL session's `search_path` to `repairflow_demo`. The query shows held and review visits with `dispatch_ready = false`. The demo uses 09:00–14:00 in Asia/Kolkata, with one active visit per customer per service day. Rescheduling uses an explicit replacement slot on the same day. Cancelled rows remain available as history.
 
@@ -50,13 +50,35 @@ db.call_runs.find({ "handoff.required": true }, { visit_id: 1, handoff: 1 })
 
 ```powershell
 .\.venv\Scripts\python.exe -m repairflow call --response 7 --response
-.\.venv\Scripts\python.exe -m repairflow call --response 1 --response 'Actually, I will not be home'
-.\.venv\Scripts\python.exe -X utf8 -m pytest -q -s tests/test_extraction.py -k live --live-groq
+.\.venv\Scripts\python.exe -m repairflow call --visit-id 1 --response 1 --response 'Actually, I will not be home'
+.\.venv\Scripts\python.exe -X utf8 -m pytest -q tests/test_workflow.py tests/test_extraction.py -k live --live-groq
 ```
 
-Each `--response` adds one mock turn. A final `--response` with no value simulates no answer. Use `--language hi` for Hindi prompts and `--visit-id` with an existing mock visit ID to save an attempt to PostgreSQL and MongoDB. Omitting the visit ID previews the JSON. Keypad-only previews require no provider key. The agents gather intent and details while the booking stays unchanged.
+Each `--response` adds one mock turn. A final `--response` with no value simulates no answer. `--language hi` uses Hindi prompts. A call without a visit ID previews the conversation in JSON. `--visit-id` runs the transactional scheduling workflow on the mock booking. Replace `1` with an ID from the `schedule` command after a reset. Keypad-only calls bypass Groq. To retry a workflow after an audit error, repeat the exact visit, language, and responses with `--attempt-id` set to the UUID printed by the first run.
 
 Free-text extraction uses `GROQ_MODEL` and `GROQ_API_KEY`. Its output preserves the original message and separates the stated time phrase from its precision. Even an explicit time is a preference the scheduler must validate. Ordinary pytest runs use mocked model responses. The [JSONL samples](data/training.jsonl) use the same extraction schema and are examples for submission.
+
+### Decision flow and replay
+
+```mermaid
+flowchart LR
+    Load[Load attempt or check contact preference] -->|new call| Call[Calling agent]
+    Call -->|free text| Detail[Detail agent]
+    Detail -->|more replies| Call
+    Call -->|keypad or no answer| Decision[Decision and SQL transaction]
+    Detail -->|replies exhausted| Decision
+    Load -->|contact skipped| Decision
+    Decision --> Audit[MongoDB audit]
+    Decision --> Handoff[Human review queue]
+    Decision --> FAQ[FAQ route pending retrieval]
+    Load -->|exact replay| Saved[Reuse saved outcome and retry audit]
+```
+
+An opt-out stops future automated calls and preserves the reservation on its own. An explicit, unambiguous cancellation combined with an opt-out commits both actions. Urgent or contradictory replies keep the reservation under review while the opt-out still takes effect. The scheduler uses the keypad and clear customer wording to authorize changes. A move requires one exact one-hour window on the service day and a free technician. If several technicians are available, the scheduler picks the first in slot order. An unresolved correction, vague time, or full window keeps the original slot reserved with dispatch withheld.
+
+Seven mandatory scenarios are implemented end to end. The price-question scenario verifies routing only. It records `faq_pending` and the original question, with retrieval and the customer answer planned for Milestone 5.
+
+PostgreSQL commits the attempt result, call events, and any scheduling change together. Two requests using the same attempt ID compete for a unique row, and a different request with that ID is rejected. Distinct calls for the same visit compare its row version under lock before changing the booking. A stale call queues review and preserves the newer booking. MongoDB is written after the SQL commit. A failed MongoDB write is reported in `audit_errors`, and an identical retry rebuilds the snapshot from the committed SQL result, even after a customer has opted out. If the SQL result cannot be verified, the CLI reports `database_error`; retry with the same attempt ID. Concurrent requests may both reach the model before one wins the SQL claim. There is no automatic work after a process exits, and the operator queue does not provide interactive resume. Set `LANGSMITH_TRACING=true` with the existing LangSmith settings to trace the compiled graph.
 
 ## Troubleshooting
 

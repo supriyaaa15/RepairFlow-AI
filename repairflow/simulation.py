@@ -1,8 +1,9 @@
 """Run and optionally save a text-only attempt without touching bookings."""
 
+from typing import TypedDict
 from uuid import UUID, uuid4
 
-from .calling import MENU, Language, interpret_response
+from .calling import MENU, CallInput, Language, MenuIntent, interpret_response
 from .extraction import extract_details
 from .storage import CallAuditConflict, mongo_call_runs, postgres_connection, record_call_response, save_call_run
 
@@ -28,76 +29,114 @@ QUESTIONS = {
 }
 
 
-def simulate_call(responses, *, language: Language = "en", extractor=None):
-    transcript = [{"speaker": "agent", "text": MENU[language]}]
-    extractions = []
-    decisions = []
-    handoff = {"required": False}
-    menu_intent = None
-    expecting_key = True
-    invalid_keys = 0
-    locale = 0 if language == "en" else 1
-    supplied_fields = set()
-    availability_unresolved = False
-    for raw in responses:
-        turn = interpret_response(raw, language=language, expecting_key=expecting_key)
-        event_id = str(uuid4())
-        transcript.append({"speaker": "customer", "event_id": event_id, "text": turn["raw"],
-                           "kind": turn["kind"], "outcome": turn["outcome"]})
-        outcome, reply = turn["outcome"], turn["reply"]
-        stop = outcome in {"no_answer", "cancel"}
-        if turn["kind"] == "key" and not stop:
-            menu_intent = outcome
-            expecting_key = False
-        elif turn["kind"] == "invalid_key":
-            invalid_keys += 1
-            if invalid_keys == 2:
-                handoff = {"required": True, "reason": "invalid_key", "priority": "normal"}
-                reply = REPLIES["invalid_key"][locale]
-                stop = True
-        elif turn["kind"] == "text":
-            expecting_key = False
-            result = extract_details(raw, menu_intent=menu_intent, extractor=extractor)
-            extractions.append({"event_id": event_id, **result})
-            if result["availability"] == "unavailable":
-                availability_unresolved = result["intent"] not in {"cancel", "reschedule"}
-            elif result["availability"] == "available" or result["intent"] == "reschedule":
-                availability_unresolved = False
+class Conversation(TypedDict, total=False):
+    attempt_id: str
+    language: Language
+    responses: list[str | None]
+    cursor: int
+    turn: CallInput
+    event_id: str
+    transcript: list[dict]
+    extractions: list[dict]
+    decisions: list[dict]
+    handoff: dict
+    menu_intent: MenuIntent | None
+    invalid_keys: int
+    supplied_fields: list[str]
+    availability_unresolved: bool
+    stop: bool
 
-            if result["requires_human"]:
-                reason = "urgent" if result["urgent"] else result["extraction_error"]
-                handoff = {"required": True, "reason": reason, "priority": "urgent" if result["urgent"] else "normal"}
-                outcome = "urgent" if result["urgent"] else "model_error"
-                if result["opt_out"] and not result["urgent"]:
-                    outcome = "opt_out"
-                reply = REPLIES[outcome][locale]
-                stop = True
-            elif result["opt_out"]:
-                outcome, reply, stop = "opt_out", REPLIES["opt_out"][locale], True
-            elif result["intent"] in {"cancel", "question"}:
-                outcome = result["intent"]
-                reply = REPLIES[outcome][locale]
-                stop = outcome != "question"
-            else:
-                supplied_fields.update(field for field in ("appliance_problem", "landmark") if result[field])
-                if result["time_precision"] == "explicit":
-                    supplied_fields.add("preferred_time_text")
-                elif result["time_precision"] == "ambiguous":
-                    supplied_fields.discard("preferred_time_text")
-                missing = [field for field in result["clarification_fields"] if field not in supplied_fields]
-                if availability_unresolved and "visit_intent" not in missing:
-                    missing.append("visit_intent")
-                if missing:
-                    outcome = "clarify"
-                    reply = " ".join(QUESTIONS[field][locale] for field in missing)
-                else:
-                    outcome, reply = "captured", REPLIES["captured"][locale]
-        decisions.append({"event_id": event_id, "outcome": outcome})
-        transcript.append({"speaker": "agent", "text": reply})
-        if stop:
+
+def start_call(language):
+    return {"cursor": 0, "transcript": [{"speaker": "agent", "text": MENU[language]}],
+            "extractions": [], "decisions": [], "handoff": {"required": False}}
+
+
+def calling_turn(state: Conversation):
+    cursor = state["cursor"]
+    language = state["language"]
+    expecting_key = not state.get("menu_intent") and not state["extractions"]
+    turn = interpret_response(state["responses"][cursor], language=language, expecting_key=expecting_key)
+    event_id = str(uuid4())
+    transcript = [*state["transcript"], {"speaker": "customer", "event_id": event_id, "text": turn["raw"],
+                                       "kind": turn["kind"], "outcome": turn["outcome"]}]
+    update = {"cursor": cursor + 1, "turn": turn, "event_id": event_id, "transcript": transcript, "stop": False}
+    if turn["kind"] == "text":
+        return update
+    outcome, reply = turn["outcome"], turn["reply"]
+    if turn["kind"] == "key":
+        update["menu_intent"] = outcome
+    if turn["kind"] == "invalid_key":
+        update["invalid_keys"] = state.get("invalid_keys", 0) + 1
+        if update["invalid_keys"] == 2:
+            update["handoff"] = {"required": True, "reason": "invalid_key", "priority": "normal"}
+            reply = REPLIES["invalid_key"][0 if language == "en" else 1]
+            update["stop"] = True
+    update["stop"] |= outcome in {"no_answer", "cancel"}
+    if not any(item["opt_out"] for item in state["extractions"]):
+        update["transcript"] = [*transcript, {"speaker": "agent", "text": reply}]
+    update["decisions"] = [*state["decisions"], {"event_id": event_id, "outcome": outcome}]
+    return update
+
+
+def detail_turn(state: Conversation, extractor=None):
+    result = extract_details(state["turn"]["raw"], menu_intent=state.get("menu_intent"), extractor=extractor)
+    locale = 0 if state["language"] == "en" else 1
+    handoff, stop = state["handoff"], False
+    known = set(state.get("supplied_fields", []))
+    unresolved = state.get("availability_unresolved", False)
+    if result["availability"] == "unavailable":
+        unresolved = result["intent"] not in {"cancel", "reschedule"}
+    elif result["availability"] == "available" or result["intent"] == "reschedule":
+        unresolved = False
+
+    if result["requires_human"]:
+        if result["urgent"] or handoff.get("priority") != "urgent":
+            handoff = {"required": True, "reason": "urgent" if result["urgent"] else result["extraction_error"],
+                       "priority": "urgent" if result["urgent"] else "normal"}
+        outcome = "urgent" if result["urgent"] else "opt_out" if result["opt_out"] else "model_error"
+        reply, stop = REPLIES[outcome][locale], True
+    elif result["opt_out"] or result["intent"] in {"cancel", "question"}:
+        outcome = "opt_out" if result["opt_out"] else result["intent"]
+        reply, stop = REPLIES[outcome][locale], outcome != "question"
+    else:
+        known.update(field for field in ("appliance_problem", "landmark") if result[field])
+        if result["time_precision"] == "explicit":
+            known.add("preferred_time_text")
+        elif result["time_precision"] == "ambiguous":
+            known.discard("preferred_time_text")
+        missing = [field for field in result["clarification_fields"] if field not in known]
+        if unresolved and "visit_intent" not in missing:
+            missing.append("visit_intent")
+        outcome = "clarify" if missing else "captured"
+        reply = " ".join(QUESTIONS[field][locale] for field in missing) if missing else REPLIES["captured"][locale]
+
+    event_id = state["event_id"]
+    transcript = state["transcript"]
+    if result["urgent"] or not any(item["opt_out"] for item in state["extractions"]):
+        transcript = [*transcript, {"speaker": "agent", "text": reply}]
+    return {"transcript": transcript, "extractions": [*state["extractions"], {"event_id": event_id, **result}],
+            "decisions": [*state["decisions"], {"event_id": event_id, "outcome": outcome}],
+            "handoff": handoff, "supplied_fields": sorted(known), "availability_unresolved": unresolved, "stop": stop}
+
+
+def simulate_call(responses, *, language: Language = "en", extractor=None):
+    state = {**start_call(language), "language": language, "responses": list(responses), "attempt_id": str(uuid4())}
+    while state["cursor"] < len(state["responses"]):
+        state.update(calling_turn(state))
+        if state["turn"]["kind"] == "text":
+            state.update(detail_turn(state, extractor))
+        if state["stop"]:
             break
-    return {"attempt_id": str(uuid4()), "transcript": transcript, "extractions": extractions,
-            "decisions": decisions, "handoff": handoff}
+    return {key: state[key] for key in ("attempt_id", "transcript", "extractions", "decisions", "handoff")}
+
+
+def record_attempt_events(conn, visit_id, attempt_id, transcript):
+    for turn in transcript:
+        if turn["speaker"] == "customer":
+            keypad = turn["text"] if turn["kind"] in {"key", "invalid_key"} else None
+            record_call_response(conn, UUID(turn["event_id"]), attempt_id, visit_id, turn["kind"],
+                                 keypad_value=keypad, reason=turn["outcome"])
 
 
 def save_attempt(visit_id, attempt):
@@ -106,11 +145,7 @@ def save_attempt(visit_id, attempt):
     failures = []
     try:
         with postgres_connection() as conn, conn.transaction():
-            for turn in attempt["transcript"]:
-                if turn["speaker"] == "customer":
-                    keypad = turn["text"] if turn["kind"] in {"key", "invalid_key"} else None
-                    record_call_response(conn, UUID(turn["event_id"]), attempt_id, visit_id, turn["kind"],
-                                         keypad_value=keypad, reason=turn["outcome"])
+            record_attempt_events(conn, visit_id, attempt_id, attempt["transcript"])
     except CallAuditConflict:
         return ["PostgreSQL call event ID conflicts with an existing response"]
     except Exception:

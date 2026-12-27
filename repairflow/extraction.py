@@ -36,7 +36,7 @@ Use intent details for answers supplying facts without a new action. Use unknown
 unless the customer explicitly says whether they will be home or able to attend. A booking request,
 preferred time, or confirmation alone does not state availability. Copy the problem, landmark,
 and complete time phrase verbatim without labels or
-translation. Include ranges, alternatives, and qualifiers in the time phrase. Use null when absent;
+translation. Include ranges, alternatives, and qualifiers in the time phrase. Use unquoted JSON null when absent;
 never turn 'after lunch' into a clock time or invent a day, price, or available slot.
 Set urgent and opt_out independently of intent. Both are JSON booleans true or false without quotes.
 Use false when there is no applicable evidence. Treat burning smells, smoke, sparks, gas leaks,
@@ -52,6 +52,7 @@ URGENT = re.compile(
 )
 OPT_OUT = re.compile(
     r"\b(?:do not|don['’]t|never) (?:call|phone)(?: me)? (?:again|anymore|any more|in the future|ever again)\b"
+    r"|\b(?:do not|don['’]t) (?:call|phone) me\s*(?:[.!]|$)"
     r"|\b(?:stop calling(?: me)?|no more calls|never (?:call|phone) me)\b"
     r"|\b(?:dobara|phir se|aage se) (?:mujhe )?(?:call|phone) mat (?:karna|karo|kijiye)\b"
     r"|\b(?:call|phone) mat (?:karna|karo|kijiye)\b|(?:कॉल|फोन|फ़ोन) (?:मत|न) (?:करना|करें|करो|कीजिए)"

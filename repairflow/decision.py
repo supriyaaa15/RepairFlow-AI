@@ -1,0 +1,187 @@
+"""Deterministic booking decisions for one completed call."""
+
+import re
+from typing import NotRequired, TypedDict
+from unicodedata import normalize
+
+from .extraction import CLOCK, OPT_OUT, QUALIFIER
+from .scheduling import available_slots, cancel_visit, confirm_visit, hold_for_review, record_opt_out, reschedule_visit
+
+CANCEL = re.compile(
+    r"^(?:please\s+|i (?:want|would like) to\s+)?cancel(?:[.!]*$| (?:my|the|tomorrow['’]s) (?:visit|appointment)\b)"
+    r"|^(?:कल की |मेरी )?विज़िट रद्द कर (?:दीजिए|दो)|^(?:meri |kal ki )?visit cancel kar (?:do|dijiye)\b"
+)
+CONDITIONAL = re.compile(r"\b(?:if|unless|maybe|might|consider|shayad)\b|अगर|यदि|शायद")
+CANCEL_WITHDRAWAL = re.compile(
+    r"\b(?:do not|don['’]t|never|will not|won['’]t) cancel\b|\bkeep (?:my|the|our) (?:visit|appointment)\b"
+    r"|रद्द (?:मत|न) कर|cancel mat kar"
+)
+CLAUSE_BREAK = re.compile(r"[.!;।,]|\s+(?:and|but|और|aur)\s+")
+CONFIRM = re.compile(r"^(?:yes[, .]+)?i confirm\b|^(?:yes[, .]+)?please confirm\b|विज़िट पक्की करत|\bvisit confirm kar\b")
+MOVE = re.compile(r"^(?:please\s+|i (?:want|would like) to\s+)?reschedule\b|समय बदल|\btime badal\b")
+EXISTING = re.compile(r"\b(?:same|original|existing) (?:slot|time)\b|उसी समय|\busi time\b")
+OTHER_TIME = re.compile(
+    r"\b(?:today|day after tomorrow|next (?:week|month)|monday|tuesday|wednesday|thursday|friday|saturday|sunday|"
+    r"not at|not \d|can['’]t do|cannot do|instead of|except|avoid|technician \d|parson)\b|परसों|अगले हफ्ते|आज"
+)
+TIME_REQUEST = re.compile(
+    r"\b(?:come at|visit at|prefer(?:red)? (?:time|slot)|i prefer|reschedule (?:to|for)|\d\s*(?:am|pm) works)\b"
+    r"|बजे (?:आइए|आना|की विज़िट पक्की)|समय बदल|\bbaje (?:aaiye|aana)\b|\btime badal\b"
+)
+TIME_WITHDRAWAL = re.compile(r"\b(?:that time (?:won['’]t|doesn['’]t) work|can['’]t make (?:it|that time|the appointment))\b")
+
+
+class Decision(TypedDict):
+    outcome: str
+    reason: str
+    promoted_visit_id: NotRequired[int | None]
+    slot_id: NotRequired[int]
+    faq_question: NotRequired[str]
+    opted_out: NotRequired[bool]
+
+
+def slot_hour(phrase):
+    clock = phrase.casefold().strip().removeprefix("at ").rstrip(".।")
+    if not CLOCK.fullmatch(clock):
+        return None
+    digits = re.search(r"(\d{1,2})(?::(\d{2}))?", clock)
+    hour, minutes = int(digits[1]), digits[2]
+    if minutes and int(minutes) != 0:
+        return None
+    if re.search(r"p\.?m|दोपहर|शाम|dopahar|shaam", clock):
+        return hour % 12 + 12
+    if re.search(r"a\.?m|सुबह|subah", clock):
+        return hour % 12
+    return hour
+
+
+def load_visit(conn, visit_id, *, lock=False):
+    if lock:
+        # After waiting for another move, read the joined slot in a fresh statement snapshot.
+        conn.execute("""SELECT v.id FROM visits v JOIN customers c ON c.id = v.customer_id
+                        WHERE v.id = %s FOR NO KEY UPDATE OF v, c""", (visit_id,)).fetchone()
+    return conn.execute(
+        """SELECT v.status, v.customer_id, v.slot_id, v.service_date, s.start_hour, c.opted_out_at,
+                  v.xmin::text AS version
+           FROM visits v JOIN customers c ON c.id = v.customer_id
+           JOIN technician_slots s ON s.id = v.slot_id WHERE v.id = %s""", (visit_id,)
+    ).fetchone()
+
+
+def explicit_cancellation(text):
+    if "?" in text or CONDITIONAL.search(text) or CANCEL_WITHDRAWAL.search(text):
+        return False
+    return any(CANCEL.search(clause.strip()) for clause in CLAUSE_BREAK.split(text))
+
+
+def decide(conn, state, visit):
+    visit_id = state["visit_id"]
+    details = state["extractions"]
+    handoff = {"required": False}
+
+    def result(outcome, reason, **extra):
+        return {"outcome": outcome, "reason": reason, **extra}, handoff
+
+    def review(reason, outcome="human_review", priority="normal", **extra):
+        hold_for_review(conn, visit_id, reason)
+        handoff.update(required=True, reason=reason, priority=priority)
+        return result(outcome, reason, **extra)
+
+    if state.get("preflight") == "visit_not_found" or visit is None:
+        return result("visit_not_found", "The visit could not be found in the demo database.")
+    if state.get("preflight") == "opted_out":
+        return result("contact_suppressed", "Automated contact was stopped because the customer opted out.")
+    messages = [normalize("NFC", item["raw_message"]).casefold().strip() for item in details]
+    opted_out = any(OPT_OUT.search(message) for message in messages)
+    if opted_out:
+        record_opt_out(conn, visit["customer_id"])
+    if any(item["urgent"] for item in details):
+        return review("The customer reported a potentially dangerous appliance issue.", priority="urgent", opted_out=opted_out)
+    if visit["opted_out_at"] is not None:
+        return result("contact_suppressed", "Automated contact was stopped because the customer opted out.")
+    if state.get("preflight") == "already_cancelled" or visit["status"] == "cancelled":
+        return result("already_cancelled", "The visit was already cancelled.", opted_out=opted_out)
+
+    last = state["turn"]
+    unanswered = last["kind"] in {"invalid_key", "no_answer"}
+    if unanswered and not details and not state.get("menu_intent"):
+        if state["handoff"].get("required"):
+            handoff.update(required=True, reason="Two invalid keypad responses.", priority="normal")
+        return result(last["outcome"], "No valid response was received. The booking was left as it was.")
+
+    latest = details[-1] if details and last["kind"] == "text" else None
+    text = messages[-1] if latest else ""
+    keypad_cancel = last["kind"] == "key" and last["outcome"] == "cancel"
+    text_cancel = explicit_cancellation(text)
+    if not text_cancel and OPT_OUT.fullmatch(text.strip(" .!।").removeprefix("please ")):
+        customer_turns = [turn for turn in state["transcript"] if turn["speaker"] == "customer"]
+        if len(customer_turns) >= 2:
+            previous = customer_turns[-2]
+            text_cancel = previous["outcome"] == "cancel" or (
+                previous["kind"] == "text" and explicit_cancellation(messages[-2])
+            )
+
+    contradicts = any(item["confirmation_conflict"] for item in details) or any(
+        TIME_WITHDRAWAL.search(m) or (explicit_cancellation(m) and any(CONFIRM.search(c.strip()) for c in CLAUSE_BREAK.split(m)))
+        for m in messages
+    )
+    cancel_withdrawn = any(CANCEL_WITHDRAWAL.search(m) for m in messages) and (
+        state.get("menu_intent") == "cancel" or any(CANCEL.search(m) for m in messages)
+    )
+    if visit["version"] != state.get("visit_version"):
+        handoff.update(required=True, reason="The booking changed during this call. Review the current reservation.", priority="normal")
+        return result("booking_changed", handoff["reason"], opted_out=opted_out)
+    if contradicts or cancel_withdrawn:
+        return review("The customer gave conflicting instructions. Please clarify whether to keep, cancel, or move the visit.",
+                      "clarification_required", opted_out=opted_out)
+    if any(item["extraction_error"] or (item["opt_out"] and not opted_out) for item in details):
+        return review("A customer reply could not be verified safely and needs human review.", opted_out=opted_out)
+    if keypad_cancel or text_cancel:
+        changed, promoted = cancel_visit(conn, visit_id)
+        if changed:
+            reason = "The customer explicitly cancelled the visit and opted out of future calls." if opted_out else "The customer explicitly cancelled the visit."
+            return result("cancelled", reason, promoted_visit_id=promoted, opted_out=opted_out)
+        return result("already_cancelled", "The visit was already cancelled.")
+    if opted_out:
+        return result("opted_out", "The customer asked to stop calls. The existing reservation was preserved.", opted_out=True)
+    if unanswered:
+        return review("The call ended before the customer’s follow-up could be resolved.")
+
+    if state.get("availability_unresolved"):
+        return review("The customer said they would be unavailable. Please clarify whether to cancel or move the visit.", "clarification_required")
+    if latest and latest["intent"] == "question":
+        return result("faq_pending", "The customer asked a question. The FAQ step is pending.", faq_question=latest["raw_message"])
+
+    # A model intent alone cannot authorize a booking change.
+    action = state.get("menu_intent")
+    for item in details:
+        message = normalize("NFC", item["raw_message"]).casefold().strip()
+        if item["intent"] == "reschedule" and MOVE.search(message) and "?" not in message:
+            action = "reschedule"
+        elif item["intent"] == "confirm" and CONFIRM.search(message) and "?" not in message:
+            action = "confirm"
+    if not latest or latest["intent"] not in {"confirm", "reschedule", "details"} or action not in {"confirm", "reschedule"}:
+        return review("The customer has not given a clear booking instruction with details.", "clarification_required")
+    preference = next((item for item in reversed(details) if item["preferred_time_text"]), None)
+    if not preference or not all(any(item[field] for item in details) for field in ("appliance_problem", "landmark")):
+        return review("The appliance problem, landmark, or preferred time is still missing.", "clarification_required")
+    time_text = preference["preferred_time_text"]
+    same_slot = bool(EXISTING.fullmatch(time_text.strip(" .।").casefold()))
+    hour = slot_hour(time_text) if preference["time_precision"] == "explicit" else None
+    source = preference["raw_message"].casefold().strip(" .।")
+    requested = source == time_text.casefold().strip(" .।") or TIME_REQUEST.search(source) or same_slot
+    if not requested or OTHER_TIME.search(source) or QUALIFIER.search(source) or (hour is None and not same_slot):
+        return review("Please give one exact hour on the visit day before the booking can be changed.", "clarification_required")
+    if same_slot or hour == visit["start_hour"]:
+        confirm_visit(conn, visit_id)
+        return result("confirmed", "The customer accepted the existing appointment window.", slot_id=visit["slot_id"])
+    if action != "reschedule":
+        return review("The preferred time differs from the existing booking. Please confirm that you want to reschedule.", "clarification_required")
+
+    target = next((slot for slot in available_slots(conn, visit["service_date"]) if slot["start_hour"] == hour), None)
+    if target:
+        changed, promoted = reschedule_visit(conn, visit_id, target["id"])
+        if changed:
+            return result("rescheduled", "The customer requested a valid replacement window and it was reserved.",
+                          slot_id=target["id"], promoted_visit_id=promoted)
+    return review("The requested window is unavailable. The original slot remains reserved.", "slot_unavailable")

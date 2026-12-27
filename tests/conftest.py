@@ -21,6 +21,12 @@ def database_config():
     load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
 
+@pytest.fixture(autouse=True)
+def local_test_tracing(request, monkeypatch, database_config):
+    if not request.config.getoption("--live-groq"):
+        monkeypatch.setenv("LANGSMITH_TRACING", "false")
+
+
 @pytest.fixture
 def pg():
     schema = f"repairflow_test_{uuid4().hex}"

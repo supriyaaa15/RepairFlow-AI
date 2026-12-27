@@ -9,7 +9,7 @@ from psycopg import sql
 from .storage import DEMO_SCHEMA
 
 SCHEMA_SQL = Path(__file__).resolve().parents[1] / "sql" / "schema.sql"
-SEED_TABLES = ("call_responses", "visits", "waitlist_entries", "technician_slots", "technicians", "customers")
+SEED_TABLES = ("workflow_attempts", "call_responses", "visits", "waitlist_entries", "technician_slots", "technicians", "customers")
 
 
 def seed_database(conn, schema, service_date, *, reset=False):
@@ -23,7 +23,7 @@ def seed_database(conn, schema, service_date, *, reset=False):
         seeded_date = conn.execute("SELECT min(service_date) AS day FROM ONLY technician_slots").fetchone()["day"]
         if reset:
             tables = sql.SQL(", ").join(sql.SQL("ONLY {}.{}").format(sql.Identifier(schema), sql.Identifier(table))
-                                        for table in SEED_TABLES)
+                                        for table in SEED_TABLES if table != "workflow_attempts")
             conn.execute(sql.SQL("TRUNCATE {} RESTRICT").format(tables))
         elif seeded_date is not None:
             if seeded_date != service_date:

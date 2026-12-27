@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from uuid import UUID
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -23,18 +24,26 @@ def main():
     call = commands.add_parser("call", help="Simulate a call using mock customer replies")
     call.add_argument("--response", action="append", nargs="?", required=True, help="Repeat per turn; omit the value for no answer")
     call.add_argument("--language", choices=("en", "hi"), default="en", help="Language of the simulated agent")
-    call.add_argument("--visit-id", type=int, help="Persist the attempt for this demo visit; omit for a preview")
+    call.add_argument("--visit-id", type=int, help="Run the scheduling workflow for this demo visit; omit for a preview")
+    call.add_argument("--attempt-id", type=UUID, help="Reuse this UUID to retry an identical workflow request")
     args = parser.parse_args()
     load_dotenv(ROOT / ".env")
     if args.command == "call":
-        from .simulation import save_attempt, simulate_call
+        if args.visit_id is None:
+            if args.attempt_id is not None:
+                call.error("--attempt-id requires --visit-id")
+            from .simulation import simulate_call
 
-        attempt = simulate_call(args.response, language=args.language)
+            attempt = simulate_call(args.response, language=args.language)
+        else:
+            from .workflow import build_workflow, run_call
+
+            result = run_call(build_workflow(), args.visit_id, args.response, language=args.language, attempt_id=args.attempt_id)
+            attempt = {key: result[key] for key in ("attempt_id", "visit_id", "transcript", "extractions", "decision",
+                                                  "handoff", "execution", "replayed", "audit_errors") if key in result}
         print(json.dumps(attempt, indent=2))
-        if args.visit_id is not None:
-            failures = save_attempt(args.visit_id, attempt)
-            if failures:
-                parser.exit(1, "\n".join(failures) + "\n")
+        if attempt.get("execution", "committed") != "committed":
+            return 1
         return
     if args.command == "handoffs":
         with mongo_call_runs() as collection:
@@ -56,8 +65,8 @@ def main():
                 readiness = "dispatch-ready" if row["dispatch_ready"] else row["status"]
                 reason = f" ({row['review_reason']})" if row["review_reason"] else ""
                 print(f"{row['technician']} | {row['starts_at']:%H:%M}-{row['ends_at']:%H:%M} | "
-                      f"{row['customer']} | {readiness}{reason}")
+                      f"Visit {row['visit_id']} | {row['customer']} | {readiness}{reason}")
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

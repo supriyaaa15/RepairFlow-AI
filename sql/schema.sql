@@ -66,3 +66,10 @@ CREATE TABLE IF NOT EXISTS call_responses (
     received_at timestamptz NOT NULL DEFAULT now(),
     CHECK ((response_kind IN ('key', 'invalid_key')) = (keypad_value IS NOT NULL))
 );
+
+CREATE TABLE IF NOT EXISTS workflow_attempts (
+    attempt_id uuid PRIMARY KEY,
+    visit_id integer NOT NULL,
+    request jsonb NOT NULL,
+    result jsonb NOT NULL
+);

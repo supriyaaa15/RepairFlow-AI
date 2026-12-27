@@ -41,3 +41,15 @@ The system prompt describes extraction, and the human turn carries JSON data. Co
 
 **What happens when an audit ID is reused?**
 An exact replay leaves one stored record. PostgreSQL checks the data behind a duplicate event ID, and MongoDB sets a complete snapshot only on insert. A conflicting replay is reported without overwriting the original.
+
+**What happens if two graph runs use the same attempt ID?**
+Both runs can interpret the conversation before the decision node. PostgreSQL allows only one transaction to insert the attempt row. That transaction commits the decision, call events, and booking changes together. The other run either returns the stored result or rejects conflicting inputs.
+
+**What happens if the process exits between SQL commit and MongoDB persistence?**
+The SQL booking and result survive. Retrying the same attempt ID restores the MongoDB snapshot using the stored result. The first run never needs to guess whether a second booking action is safe.
+
+**Why does an urgent reply with an opt-out still need two actions?**
+Opting out is a durable contact preference. An explicit cancellation and an opt-out can commit together when the request is clear. Urgency or contradiction takes precedence over cancellation, so the contact preference still commits while the original slot is held for review.
+
+**What if two different attempts try to reschedule the same visit?**
+Both can start from the same booking. The decision node locks the visit and compares its row version with the one seen at the start of the call. The second attempt detects the changed booking, queues review, and leaves the winning reservation alone. An identical attempt replay instead reads the committed result, even after opt-out.
