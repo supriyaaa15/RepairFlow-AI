@@ -4,7 +4,8 @@ from typing import TypedDict
 from uuid import UUID, uuid4
 
 from .calling import MENU, CallInput, Language, MenuIntent, interpret_response
-from .extraction import extract_details
+from .decision import TIME_WITHDRAWAL, explicit_cancellation, latest_requested_date
+from .extraction import SAME_DAY, extract_details
 from .storage import CallAuditConflict, mongo_call_runs, postgres_connection, record_call_response, save_call_run
 
 REPLIES = {
@@ -24,8 +25,10 @@ REPLIES = {
 QUESTIONS = {
     "appliance_problem": ("What is wrong with the appliance?", "उपकरण में क्या समस्या है?"),
     "landmark": ("What is a nearby landmark?", "पास में कौन-सी पहचान वाली जगह है?"),
-    "preferred_time_text": ("What exact time would you prefer?", "आप किस समय विज़िट चाहते हैं?"),
-    "visit_intent": ("Would you like to cancel or reschedule the visit?", "आप विज़िट रद्द करना चाहते हैं या समय बदलना चाहते हैं?"),
+    "preferred_time_text": ("What exact time on the original service day works for you?", "तय सेवा वाले दिन कौन-सा निश्चित समय ठीक रहेगा?"),
+    "visit_intent": ("Would you like to keep, cancel, or reschedule the visit?", "आप विज़िट रखना, रद्द करना या उसका समय बदलना चाहते हैं?"),
+    "service_day": ("I can only move the time on the original service day. Would a time that day work?",
+                    "मैं केवल तय सेवा वाले दिन का समय बदल सकता हूँ। क्या उस दिन कोई समय ठीक रहेगा?"),
 }
 
 
@@ -43,6 +46,7 @@ class Conversation(TypedDict, total=False):
     menu_intent: MenuIntent | None
     invalid_keys: int
     supplied_fields: list[str]
+    asked_fields: list[str]
     availability_unresolved: bool
     stop: bool
 
@@ -80,10 +84,15 @@ def calling_turn(state: Conversation):
 
 
 def detail_turn(state: Conversation, extractor=None):
-    result = extract_details(state["turn"]["raw"], menu_intent=state.get("menu_intent"), extractor=extractor)
+    rescheduling = state.get("menu_intent") == "reschedule" or any(
+        item["move_requested"] for item in state["extractions"]
+    )
+    intent = state.get("menu_intent") or ("reschedule" if rescheduling else None)
+    result = extract_details(state["turn"]["raw"], menu_intent=intent, extractor=extractor)
     locale = 0 if state["language"] == "en" else 1
     handoff, stop = state["handoff"], False
     known = set(state.get("supplied_fields", []))
+    asked = set(state.get("asked_fields", []))
     unresolved = state.get("availability_unresolved", False)
     if result["availability"] == "unavailable":
         unresolved = result["intent"] not in {"cancel", "reschedule"}
@@ -96,20 +105,30 @@ def detail_turn(state: Conversation, extractor=None):
                        "priority": "urgent" if result["urgent"] else "normal"}
         outcome = "urgent" if result["urgent"] else "opt_out" if result["opt_out"] else "model_error"
         reply, stop = REPLIES[outcome][locale], True
-    elif result["opt_out"] or result["intent"] in {"cancel", "question"}:
-        outcome = "opt_out" if result["opt_out"] else result["intent"]
+    elif result["opt_out"] or result["intent"] in {"cancel", "question"} or explicit_cancellation(result["raw_message"].casefold().strip()):
+        outcome = "opt_out" if result["opt_out"] else "question" if result["intent"] == "question" else "cancel"
         reply, stop = REPLIES[outcome][locale], outcome != "question"
     else:
         known.update(field for field in ("appliance_problem", "landmark") if result[field])
-        if result["time_precision"] == "explicit":
+        if TIME_WITHDRAWAL.search(result["raw_message"].casefold()):
+            known.discard("preferred_time_text")
+        elif result["time_precision"] == "explicit":
             known.add("preferred_time_text")
         elif result["time_precision"] == "ambiguous":
             known.discard("preferred_time_text")
         missing = [field for field in result["clarification_fields"] if field not in known]
-        if unresolved and "visit_intent" not in missing:
-            missing.append("visit_intent")
+        if result["confirmation_conflict"] or unresolved:
+            missing = ["visit_intent"]
+        elif rescheduling or result["move_requested"]:
+            date = latest_requested_date([*state["extractions"], result])
+            if date and date.casefold() not in SAME_DAY:
+                missing = ["service_day"]
+            else:
+                missing = [] if "preferred_time_text" in known else ["preferred_time_text"]
         outcome = "clarify" if missing else "captured"
-        reply = " ".join(QUESTIONS[field][locale] for field in missing) if missing else REPLIES["captured"][locale]
+        new_questions = [field for field in missing if field not in asked]
+        asked.update(new_questions)
+        reply = " ".join(QUESTIONS[field][locale] for field in new_questions) or REPLIES["captured"][locale]
 
     event_id = state["event_id"]
     transcript = state["transcript"]
@@ -117,7 +136,8 @@ def detail_turn(state: Conversation, extractor=None):
         transcript = [*transcript, {"speaker": "agent", "text": reply}]
     return {"transcript": transcript, "extractions": [*state["extractions"], {"event_id": event_id, **result}],
             "decisions": [*state["decisions"], {"event_id": event_id, "outcome": outcome}],
-            "handoff": handoff, "supplied_fields": sorted(known), "availability_unresolved": unresolved, "stop": stop}
+            "handoff": handoff, "supplied_fields": sorted(known), "asked_fields": sorted(asked),
+            "availability_unresolved": unresolved, "stop": stop}
 
 
 def simulate_call(responses, *, language: Language = "en", extractor=None):

@@ -56,14 +56,20 @@ Open `http://127.0.0.1:8501`. The overview, schedule, waitlist, review queue and
 
 For a fresh demonstration, check **I confirm the RepairFlow demo reset** in the sidebar and click **Reset demo seed**. The reset replaces only the mock SQL seed and call events in `repairflow_demo`, while retaining the attempt ledger and MongoDB snapshots. New visits receive new IDs, so an old attempt still refers to its historical visit. The current queue hides handoffs from previous seeds. Use **Include archived attempts** in the audit tab to view them.
 
-Select any of the eight presets and click **Run workflow**. Use **Custom responses** to select an appointment and type one reply per line. Enter `[no answer]` to simulate silence. Submitting the same visit, language and replies twice in a row keeps the existing result. If an operation cannot be verified or its audit write fails, use **Retry the same attempt** to preserve the attempt ID. The review queue is read-only.
+Choose any eligible appointment and load a preset before clicking **Run workflow**. Presets fill only the response script. For **Requested slot is full**, choose an appointment after 9 AM on a date when all 9 AM slots are occupied. The dashboard checks this condition against the schedule. Cancelled and opted-out appointments remain visible with submission disabled. Changing appointments clears the previous result. **Custom responses** accepts one reply per line, and `[no answer]` simulates silence. Submitting the same visit, language and replies twice in a row keeps the existing result. Use **Retry the same attempt** after an audit or verification error.
 
-To demonstrate a successful confirmation after a reset, choose **Custom responses** and **Mock customer 01**. Submit these two lines, then run **Confirms, then unavailable**, **Unknown repair cost**, and **Stop future calls** on their preset appointments. Finish by showing the review queue and the expandable audit detail. To demonstrate urgent escalation, also run **Burning smell**.
+The read-only review queue shows one row per flagged attempt. **Pending review attempts** counts those rows, so one visit may contribute more than once. An understandable vague time gets a request for a specific time. If the scripted replies leave it unresolved, the original slot stays reserved in review with dispatch withheld.
+
+To demonstrate a successful confirmation after a reset, choose **Custom responses** and **Mock customer 01**. Submit these two lines, then run **Confirms, then unavailable**, **Unknown repair cost**, and **Stop future calls** on eligible appointments of your choice. Finish by showing the review queue and the expandable audit detail. To demonstrate urgent escalation, also run **Burning smell**.
 
 ```text
 1
 The washer leaks. Landmark: Blue Gate. Please come at 9 AM.
 ```
+
+Rescheduling an existing visit asks for a supported time on its original service day. A request such as `Kal nahi aa sakta, parso 11 baje bhej do.` records unavailability, the date wording, and the time wording. Explicit date references that the workflow cannot verify against the original day go to review with the reservation held. The conversation uses facts from the current attempt, accepts corrected preferences, and avoids repeating questions it has already asked.
+
+Keypad 3 opens with the original-service-day time question in either agent language. A separate reply such as `10` during rescheduling is saved as an ambiguous time. It keeps the earlier date in effect and cannot select a slot. When that date needs review, the transcript explains the service-day limit in the selected language.
 
 The complete preset and reset check is `pytest -q tests/test_dashboard.py` with the project environment active.
 

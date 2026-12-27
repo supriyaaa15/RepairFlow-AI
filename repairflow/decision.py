@@ -4,7 +4,7 @@ import re
 from typing import NotRequired, TypedDict
 from unicodedata import normalize
 
-from .extraction import CLOCK, OPT_OUT, QUALIFIER
+from .extraction import CLOCK, OPT_OUT, QUALIFIER, SAME_DAY
 from .knowledge import FaqResult
 from .scheduling import available_slots, cancel_visit, confirm_visit, hold_for_review, record_opt_out, reschedule_visit
 
@@ -19,7 +19,6 @@ CANCEL_WITHDRAWAL = re.compile(
 )
 CLAUSE_BREAK = re.compile(r"[.!;।,]|\s+(?:and|but|और|aur)\s+")
 CONFIRM = re.compile(r"^(?:yes[, .]+)?i confirm\b|^(?:yes[, .]+)?please confirm\b|विज़िट पक्की करत|\bvisit confirm kar\b")
-MOVE = re.compile(r"^(?:please\s+|i (?:want|would like) to\s+)?reschedule\b|समय बदल|\btime badal\b")
 EXISTING = re.compile(r"\b(?:same|original|existing) (?:slot|time)\b|उसी समय|\busi time\b")
 OTHER_TIME = re.compile(
     r"\b(?:today|day after tomorrow|next (?:week|month)|monday|tuesday|wednesday|thursday|friday|saturday|sunday|"
@@ -40,6 +39,11 @@ class Decision(TypedDict):
     slot_id: NotRequired[int]
     faq: NotRequired[FaqResult]
     opted_out: NotRequired[bool]
+    requested_date_text: NotRequired[str]
+
+
+def latest_requested_date(details):
+    return next((item["requested_date_text"] for item in reversed(details) if item["requested_date_text"]), None)
 
 
 def slot_hour(phrase):
@@ -136,9 +140,14 @@ def decide(conn, state, visit):
                 previous["kind"] == "text" and explicit_cancellation(messages[-2])
             )
 
-    contradicts = any(item["confirmation_conflict"] for item in details) or any(
-        TIME_WITHDRAWAL.search(m) or (explicit_cancellation(m) and any(CONFIRM.search(c.strip()) for c in CLAUSE_BREAK.split(m)))
-        for m in messages
+    withdrawn_time = False
+    for message, item in zip(messages, details):
+        if TIME_WITHDRAWAL.search(message):
+            withdrawn_time = True
+        elif item["time_precision"] == "explicit":
+            withdrawn_time = False
+    contradicts = withdrawn_time or any(item["confirmation_conflict"] for item in details) or any(
+        explicit_cancellation(m) and any(CONFIRM.search(c.strip()) for c in CLAUSE_BREAK.split(m)) for m in messages
     )
     cancel_withdrawn = any(CANCEL_WITHDRAWAL.search(m) for m in messages) and (
         state.get("menu_intent") == "cancel" or any(CANCEL.search(m) for m in messages)
@@ -149,6 +158,11 @@ def decide(conn, state, visit):
     if contradicts or cancel_withdrawn:
         return review("The customer gave conflicting instructions. Please clarify whether to keep, cancel, or move the visit.",
                       "clarification_required", opted_out=opted_out)
+    requested_date = latest_requested_date(details)
+    if (requested_date and requested_date.casefold() not in SAME_DAY and not (keypad_cancel or text_cancel or opted_out)
+            and (state.get("menu_intent") == "reschedule" or any(item["move_requested"] for item in details))):
+        return review("Only time changes on the original service day are supported. Your reservation is still held.",
+                      "clarification_required", requested_date_text=requested_date)
     if any(item["extraction_error"] or (item["opt_out"] and not opted_out) for item in details):
         return review("A customer reply could not be verified safely and needs human review.", opted_out=opted_out)
     if faq := state.get("faq"):
@@ -174,20 +188,23 @@ def decide(conn, state, visit):
     action = state.get("menu_intent")
     for item in details:
         message = normalize("NFC", item["raw_message"]).casefold().strip()
-        if item["intent"] == "reschedule" and MOVE.search(message) and "?" not in message:
+        if item["intent"] == "reschedule" and item["move_requested"] and not CONDITIONAL.search(message):
             action = "reschedule"
         elif item["intent"] == "confirm" and CONFIRM.search(message) and "?" not in message:
             action = "confirm"
     if not latest or latest["intent"] not in {"confirm", "reschedule", "details"} or action not in {"confirm", "reschedule"}:
         return review("The customer has not given a clear booking instruction with details.", "clarification_required")
     preference = next((item for item in reversed(details) if item["preferred_time_text"]), None)
-    if not preference or not all(any(item[field] for item in details) for field in ("appliance_problem", "landmark")):
+    if preference and preference["time_precision"] == "ambiguous":
+        return review("Please give one exact hour on the visit day before the booking can be changed.", "clarification_required")
+    if not preference or (action == "confirm" and not all(any(item[field] for item in details) for field in ("appliance_problem", "landmark"))):
         return review("The appliance problem, landmark, or preferred time is still missing.", "clarification_required")
     time_text = preference["preferred_time_text"]
     same_slot = bool(EXISTING.fullmatch(time_text.strip(" .।").casefold()))
     hour = slot_hour(time_text) if preference["time_precision"] == "explicit" else None
     source = preference["raw_message"].casefold().strip(" .।")
-    requested = source == time_text.casefold().strip(" .।") or TIME_REQUEST.search(source) or same_slot
+    corrected = re.sub(r"^actually[, ]+|\s+instead$", "", source)
+    requested = corrected == time_text.casefold().strip(" .।") or TIME_REQUEST.search(source) or same_slot
     if not requested or OTHER_TIME.search(source) or QUALIFIER.search(source) or (hour is None and not same_slot):
         return review("Please give one exact hour on the visit day before the booking can be changed.", "clarification_required")
     if same_slot or hour == visit["start_hour"]:

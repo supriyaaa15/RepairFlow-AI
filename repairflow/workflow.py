@@ -105,6 +105,9 @@ def build_workflow(*, postgres=postgres_connection, mongo=mongo_call_runs, extra
                 decision, handoff = decide(conn, state, visit)
                 transcript = state["transcript"]
                 reply = FINAL_REPLIES.get(decision["outcome"])
+                if decision.get("requested_date_text"):
+                    reply = ("I can only change the time on the original service day. Your reservation is still held.",
+                             "मैं केवल तय सेवा वाले दिन का समय बदल सकता हूँ। आपकी मूल बुकिंग सुरक्षित है।")
                 if "faq" in decision:
                     transcript = [*transcript, {"speaker": "agent", "text": decision["faq"]["answer"]}]
                 elif reply:

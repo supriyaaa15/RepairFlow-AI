@@ -65,3 +65,23 @@ Python checks the retrieved source ID and the exact approved answer for the sele
 
 **How is a failed LangSmith trace different from an FAQ abstention?**
 An abstention is a successful workflow decision with a persisted handoff. The controlled trace injects a real audit-node exception after the PostgreSQL commit. The graph root records a technical error while the SQL result remains recoverable by replay.
+**Why can pending review attempts exceed the number of visits?**
+The queue preserves each flagged call attempt. Repeated calls about the same visit can create separate review rows. The metric counts the same rows as the queue.
+
+**How does the dashboard keep the selected visit and attempt aligned?**
+A preset fills the response script. The selected widget value supplies the visit ID to LangGraph, and changing the selection clears the local attempt and result. Retries use their original attempt ID. An opted-out appointment stays visible with calling disabled.
+
+**What happens when a customer says “after lunch”?**
+An exact match for a standalone vague rescheduling phrase preserves the customer's words and asks for a specific time, including when extraction fails. The original slot stays reserved with dispatch withheld if the call ends without a usable answer.
+
+**Why does a recognizable request for another day still go to review?**
+The scheduler only supports moving an existing visit within its original service day. Extraction saves the date phrase separately from the time. A later time-only answer cannot override that date, so the original reservation stays held until the customer explicitly chooses the original day or an operator reviews the case.
+
+**How does the call avoid asking for the same details repeatedly?**
+Each attempt keeps the turns that supplied facts and tracks which follow-up questions it has asked. A later explicit time supersedes an earlier one. Rescheduling an existing visit requires a supported time and uses the existing booking details. A new attempt starts without those conversational facts.
+
+**Why does a bare number after a date request never move the visit?**
+A bare number is deterministic evidence of a time preference during rescheduling, with no AM or PM or new date implied. The workflow retains the latest explicit date from the attempt, treats the time as ambiguous, and explains the original-service-day restriction when that date needs review.
+
+**How did you investigate the mismatch between pytest and the browser?**
+I checked the process serving port 8501 and found it predated the edits. A fresh server logged the interpreter and imported module paths. Browser calls on disposable data then confirmed distinct attempt IDs, no replay, and matching booking and audit records. I replaced the old listener and checked the new server's health.

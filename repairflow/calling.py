@@ -16,6 +16,10 @@ DETAIL_PROMPT = {
     "en": "Please tell me the appliance problem, a nearby landmark, and the time you prefer.",
     "hi": "कृपया उपकरण की समस्या, पास की कोई पहचान वाली जगह और अपना पसंदीदा समय बताइए।",
 }
+RESCHEDULE_PROMPT = {
+    "en": "I can move the visit within its original service day. What exact time are you available?",
+    "hi": "मैं विज़िट का समय उसी तय दिन में बदल सकता हूँ। उस दिन आप किस निश्चित समय पर उपलब्ध हैं?",
+}
 REPLIES = {
     "cancel": ("I have noted your request to cancel tomorrow’s visit.", "मैंने कल की विज़िट रद्द करने का आपका अनुरोध दर्ज किया है।"),
     "invalid_key": ("That key is not a menu option.", "यह अंक मेनू का विकल्प नहीं है।"),
@@ -42,5 +46,7 @@ def interpret_response(raw: str | None, *, language: Language = "en", expecting_
             return {"raw": raw, "kind": "invalid_key", "outcome": "invalid_key",
                     "reply": f"{REPLIES['invalid_key'][locale]} {MENU[language]}"}
         reply = REPLIES["cancel"][locale] if intent == "cancel" else DETAIL_PROMPT[language]
+        if intent == "reschedule":
+            reply = RESCHEDULE_PROMPT[language]
         return {"raw": raw, "kind": "key", "outcome": intent, "reply": reply}
     return {"raw": raw, "kind": "text", "outcome": "free_text", "reply": None}

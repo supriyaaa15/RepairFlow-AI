@@ -37,6 +37,95 @@ def workflow(pg, call_runs):
     return conn, call_runs, model, graph
 
 
+@pytest.mark.parametrize(("language", "message"), [
+    ("en", "Come sometime after lunch, maybe"),
+    ("hi", "शायद दोपहर के बाद आ जाइए"),
+    ("hi", "Shayad dopahar ke baad aa jaiye"),
+])
+def test_vague_time_clarifies_when_extraction_fails(workflow, language, message):
+    conn, _, model, graph = workflow
+    model.invoke.side_effect = RuntimeError("provider unavailable")
+    result = run_call(graph, 1, ["3", message], language=language)
+    details = result["extractions"][0]
+    assert details["raw_message"] == details["preferred_time_text"] == message
+    assert details["time_precision"] == "ambiguous"
+    assert result["decision"]["outcome"] == "clarification_required"
+    assert any(step["outcome"] == "clarify" for step in result["decisions"])
+    assert result["handoff"]["required"]
+    assert conn.execute("SELECT slot_id, status FROM visits WHERE id = 1").fetchone() == {"slot_id": 1, "status": "review"}
+
+
+def test_vague_time_can_be_resolved_by_follow_up(workflow):
+    conn, _, model, graph = workflow
+    message, details = appointment("12 PM")
+    model.invoke.side_effect = [RuntimeError("provider unavailable"), details]
+    result = run_call(graph, 1, ["3", "Come sometime after lunch, maybe", message])
+    assert result["decision"]["outcome"] == "rescheduled"
+    assert conn.execute("SELECT slot_id, status FROM visits WHERE id = 1").fetchone() == {"slot_id": 11, "status": "confirmed"}
+
+
+OTHER_DAY_REPLIES = [
+    ("en", "I am unavailable tomorrow; please reschedule for Friday at 11 AM.", "Friday", "11 am"),
+    ("hi", "मैं कल उपलब्ध नहीं हूँ, परसों सुबह 11 बजे भेज दीजिए।", "परसों", "सुबह 11 बजे"),
+    ("hi", "Kal nahi aa sakta, parso 11 baje bhej do.", "parso", "11 baje"),
+    ("en", "I am unavailable; please reschedule for another day at 11 AM.", "another day", "11 am"),
+]
+
+
+@pytest.mark.parametrize(("language", "message", "day", "time"), OTHER_DAY_REPLIES)
+def test_other_day_reschedule_preserves_reservation(workflow, language, message, day, time):
+    conn, _, model, graph = workflow
+    model.invoke.side_effect = [extraction(intent="unavailable"), extraction(preferred_time_text="12 PM")]
+    result = run_call(graph, 1, [message, "12 PM"], language=language)
+    details = result["extractions"][0]
+    assert (details["intent"], details["availability"]) == ("reschedule", "unavailable")
+    assert details["requested_date_text"] == day and details["preferred_time_text"] == time
+    assert "original service day" in result["decision"]["reason"]
+    assert result["handoff"]["required"]
+    assert conn.execute("SELECT slot_id, status FROM visits WHERE id = 1").fetchone() == {"slot_id": 1, "status": "review"}
+
+
+@pytest.mark.parametrize("hour", [10, 11])
+def test_hindi_reschedule_keeps_date_after_number_only_follow_up(workflow, hour):
+    conn, _, model, graph = workflow
+    model.invoke.return_value = extraction(intent="question")
+    result = run_call(graph, 1, [f"Kal nahi aa sakta, parso {hour} baje bhej do.", str(hour)], language="hi")
+    first, second = result["extractions"]
+    assert (first["intent"], first["requested_date_text"]) == ("reschedule", "parso")
+    assert (second["intent"], second["preferred_time_text"], second["time_precision"]) == ("details", str(hour), "ambiguous")
+    model.invoke.assert_called_once()
+    assert result["decision"]["requested_date_text"] == "parso" and result["handoff"]["required"]
+    assert "आपकी मूल बुकिंग सुरक्षित है" in result["transcript"][-1]["text"]
+    assert conn.execute("SELECT slot_id, status FROM visits WHERE id = 1").fetchone() == {"slot_id": 1, "status": "review"}
+
+
+@pytest.mark.parametrize(("language", "key"), [("en", "3"), ("hi", "3"), ("hi", "३")])
+def test_reschedule_key_prompts_for_original_day(workflow, language, key):
+    from repairflow.calling import DETAIL_PROMPT, RESCHEDULE_PROMPT
+
+    _, _, model, graph = workflow
+    result = run_call(graph, 1, [key], language=language)
+    assert result["transcript"][2]["text"] == RESCHEDULE_PROMPT[language]
+    assert all(turn["text"] != DETAIL_PROMPT[language] for turn in result["transcript"])
+    model.invoke.assert_not_called()
+
+
+def test_context_retains_facts_suppresses_repeated_prompts_and_uses_latest_time(workflow):
+    _, _, model, graph = workflow
+    model.invoke.side_effect = [
+        extraction(appliance_problem="washer leaks"), extraction(appliance_problem="washer leaks"),
+        extraction(landmark="Blue Gate"), extraction(preferred_time_text="10 AM"),
+        extraction(), extraction(preferred_time_text="9 AM"),
+    ]
+    result = run_call(graph, 1, ["1", "The washer leaks", "The washer leaks", "Blue Gate",
+                                 "10 AM", "That time won't work", "Actually, 9 AM instead"])
+    replies = " ".join(turn["text"] for turn in result["transcript"] if turn["speaker"] == "agent")
+    assert replies.count("What is a nearby landmark?") == 1
+    assert replies.count("What exact time on the original service day works for you?") == 1
+    assert "What is wrong with the appliance?" not in replies
+    assert result["decision"]["outcome"] == "confirmed"
+
+
 @pytest.mark.parametrize(("responses", "reply", "outcome", "status", "node"), [
     (["7"], None, "invalid_key", "held", "audit"),
     ([None], None, "no_answer", "held", "audit"),
@@ -350,19 +439,27 @@ def test_concurrent_workflow_claims_change_one_booking(pg, call_runs, same_attem
     assert call_runs.count_documents({}) == (1 if same_attempt else 2)
 
 
-@pytest.mark.parametrize(("responses", "outcome"), [
-    (["1", "Actually, I will not be home"], "clarification_required"),
-    (["Cancel my visit and do not call me again"], "cancelled"),
-], ids=["contradiction", "cancel-and-opt-out"])
-def test_live_groq_workflow(request, pg, call_runs, responses, outcome):
+@pytest.mark.parametrize(("responses", "outcome", "language"), [
+    (["1", "Actually, I will not be home"], "clarification_required", "en"),
+    (["Cancel my visit and do not call me again"], "cancelled", "en"),
+    *[([f"Kal nahi aa sakta, parso {hour} baje bhej do.", str(hour)], "clarification_required", "hi")
+      for hour in (10, 11)],
+], ids=["contradiction", "cancel-and-opt-out", "romanized-10", "romanized-11"])
+def test_live_groq_workflow(request, pg, call_runs, responses, outcome, language):
     if not request.config.getoption("--live-groq"):
         pytest.skip("Run with --live-groq to call Groq")
     _, schema, _ = pg
     graph = build_workflow(postgres=lambda: postgres_connection(schema), mongo=lambda: nullcontext(call_runs))
-    result = run_call(graph, 1, responses)
+    result = run_call(graph, 1, responses, language=language)
     assert result["extractions"][0]["extraction_error"] is None
     assert result["decision"]["outcome"] == outcome and result["audit_errors"] == []
     if outcome == "cancelled":
         assert result["decision"]["opted_out"] and result["decision"]["promoted_visit_id"]
     else:
         assert result["handoff"]["required"]
+    if language == "hi":
+        assert result["extractions"][0]["requested_date_text"] == "parso"
+        assert result["extractions"][0]["move_requested"]
+        assert result["extractions"][1]["preferred_time_text"] == responses[1]
+        assert "original service day" in result["decision"]["reason"]
+        assert pg[0].execute("SELECT slot_id, status FROM visits WHERE id = 1").fetchone() == {"slot_id": 1, "status": "review"}

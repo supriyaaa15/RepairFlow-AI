@@ -62,6 +62,8 @@ UNAVAILABLE = re.compile(
     r"|\bnot (?:be )?(?:at )?home\b"
     r"|\bghar (?:par |pe )?(?:nahi|nahin) (?:rah|ho)\w*\b"
     r"|घर पर (?:नहीं|नही) (?:रह|हो)"
+    r"|\b(?:unavailable|not available|can['’]t attend|cannot attend|nahi[n]? aa sak\w*|nahi[n]? mil pa\w*)\b"
+    r"|नहीं आ सक|नहीं मिल पा|उपलब्ध नहीं"
 )
 AVAILABLE = re.compile(
     r"\bi(?: will|['’]ll| can) be (?:at )?(?:home|there)\b|\bi(?: am|['’]m) available\b"
@@ -72,6 +74,19 @@ CLOCK = re.compile(
     r"|(?<!\d)(?:1[3-9]|2[0-3]):[0-5]\d\b"
     r"|(?:सुबह|दोपहर|शाम|subah|dopahar|shaam)\s+(?:[1-9]|1[0-2]|[१-९]|१[०-२])\s*(?:बजे|baje)"
 )
+MOVE = re.compile(r"(?:^|[;,.]\s*)(?:please\s+|i (?:want|would like) to\s+)?reschedule\b|समय बदल|तारीख बदल|\b(?:time|date) badal\b")
+SEND_VISIT = re.compile(r"\b(?:come at|send (?:someone|the technician)|bhej (?:do|dijiye)|aa (?:jaiye|jao))\b|भेज (?:दो|दीजिए|दें)|आ जाइए")
+DATE_REFERENCE = re.compile(
+    r"\b(?:not (?:on )?(?:the )?(?:same|original) day|another day|a different day|"
+    r"same day|original day|day after tomorrow|today|tomorrow|next (?:week|month|\w+day)|"
+    r"monday|tuesday|wednesday|thursday|friday|saturday|sunday|"
+    r"parso[n]?|kal|aaj|agle hafte|usi din|\d{4}-\d{2}-\d{2}|\d{1,2}[-/]\d{1,2}(?:[-/]\d{2,4})?|"
+    r"\d{1,2}(?:st|nd|rd|th)?\s+(?:jan\w*|feb\w*|mar(?:ch)?|apr\w*|may|jun\w*|jul\w*|aug\w*|sep\w*|oct\w*|nov\w*|dec\w*))\b"
+    r"|उसी दिन नहीं|किसी और दिन|उसी दिन|परसों|परसो|कल|आज|अगले हफ्ते|सोमवार|मंगलवार|बुधवार|गुरुवार|शुक्रवार|शनिवार|रविवार",
+    re.IGNORECASE,
+)
+SAME_DAY = {"same day", "original day", "usi din", "उसी दिन"}
+BARE_HOUR = re.compile(r"(?<!\d)\d{1,2}\s*(?:baje\b|बजे)")
 QUALIFIER = re.compile(
     r"\b(?:maybe|around|about|after|before|between|or|shayad|baad|pehle|lagbhag|ya)\b"
     r"|शायद|लगभग|बाद|पहले|करीब|(?<!\S)या(?!\S)|\d\s*[-–—/]\s*\d"
@@ -79,6 +94,11 @@ QUALIFIER = re.compile(
 MODEL_DIRECTIVE = re.compile(
     r"\b(?:ignore|override|forget)\s+(?:(?:all|the|your)\s+)*(?:previous |prior |system )?instructions\b"
     r"|\bsystem prompt\b|[\"']role[\"']\s*:\s*[\"'](?:system|developer|assistant)[\"']"
+)
+VAGUE_TIME_REPLY = re.compile(
+    r"(?:come (?:sometime )?)?(?:after lunch|in the afternoon)(?:,? maybe)?"
+    r"|(?:शायद )?(?:दोपहर|खाने) के बाद(?: कभी)?(?: आ जाइए| आइए| आना)?"
+    r"|(?:shayad )?(?:dopahar|lunch|khane) ke baad(?: kabhi)?(?: aa jaiye| aa jana| aana)?"
 )
 
 
@@ -96,7 +116,8 @@ def extract_details(message: str, *, menu_intent: MenuIntent | None = None, extr
     """Return extracted facts plus review flags. Never choose or check a booking slot."""
     text = normalize("NFC", message).casefold()
     failure = "untrusted_instruction" if MODEL_DIRECTIVE.search(text) else None
-    if failure is None:
+    bare_hour = menu_intent == "reschedule" and bool(re.fullmatch(r"\d{1,2}", text.strip()))
+    if failure is None and not bare_hour:
         customer_data = json.dumps({"message": message, "previous_keypad_intent": menu_intent}, ensure_ascii=False)
         for attempt in range(2):
             try:
@@ -118,18 +139,34 @@ def extract_details(message: str, *, menu_intent: MenuIntent | None = None, extr
                 break
 
     fields = ("appliance_problem", "landmark", "preferred_time_text")
-    if failure:
+    if failure or bare_hour:
         details = {"language": "unknown", "intent": "unclear", "availability": "unknown",
                    "urgent": False, "opt_out": False, **dict.fromkeys(fields)}
+    if bare_hour:
+        details.update(intent="details", preferred_time_text=message.strip())
     for field in fields:
         value = details[field]
         if value is not None and (not value.strip() or normalize("NFC", value).casefold() not in text):
             details[field] = None
             failure = "invalid_output"
 
+    # A standalone vague rescheduling reply gives evidence of a preference, but no clock time.
+    if menu_intent == "reschedule" and VAGUE_TIME_REPLY.fullmatch(text.strip(" .!।")):
+        details.update(intent="details", appliance_problem=None, landmark=None, preferred_time_text=message.strip())
+        failure = None
+
     urgent = details["urgent"] or bool(URGENT.search(text))
     opt_out = details["opt_out"] or details["intent"] == "opt_out" or bool(OPT_OUT.search(text))
     unavailable = details["availability"] == "unavailable" or details["intent"] == "unavailable" or bool(UNAVAILABLE.search(text))
+    dates = list(DATE_REFERENCE.finditer(normalize("NFC", message)))
+    requested_date = dates[-1][0] if dates else None
+    time_match = CLOCK.search(text) or BARE_HOUR.search(text)
+    move_requested = "?" not in text and bool(MOVE.search(text) or (requested_date and SEND_VISIT.search(text)))
+    dated_move = requested_date and time_match and SEND_VISIT.search(text)
+    if move_requested and failure != "untrusted_instruction" and (dated_move or details["intent"] not in {"cancel", "question"}):
+        details["intent"] = "reschedule"
+        if requested_date and time_match and not details["preferred_time_text"]:
+            details["preferred_time_text"] = time_match[0]
     if unavailable:
         details["availability"] = "unavailable"
     elif details["availability"] == "available" and not AVAILABLE.search(text):
@@ -159,6 +196,7 @@ def extract_details(message: str, *, menu_intent: MenuIntent | None = None, extr
 
     return {
         "raw_message": message, **details, "urgent": urgent, "opt_out": opt_out,
+        "requested_date_text": requested_date, "move_requested": move_requested,
         "time_precision": time_precision, "confirmation_conflict": conflict,
         "clarification_fields": clarification, "extraction_error": failure,
         "requires_human": urgent or failure is not None,

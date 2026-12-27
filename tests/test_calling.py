@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from repairflow.calling import DETAIL_PROMPT, MENU, interpret_response
+from repairflow.calling import DETAIL_PROMPT, MENU, RESCHEDULE_PROMPT, interpret_response
 from repairflow.simulation import save_attempt, simulate_call
 
 
@@ -13,7 +13,7 @@ def test_keypad_uses_deterministic_outcomes_and_keeps_raw_input(raw, expected):
     turn = interpret_response(raw)
     assert (turn["raw"], turn["kind"], turn["outcome"]) == (raw, "key", expected)
     if expected != "cancel":
-        assert turn["reply"] == DETAIL_PROMPT["en"]
+        assert turn["reply"] == (RESCHEDULE_PROMPT if expected == "reschedule" else DETAIL_PROMPT)["en"]
 
 
 @pytest.mark.parametrize("raw", ["7", "0", "12", "*"])

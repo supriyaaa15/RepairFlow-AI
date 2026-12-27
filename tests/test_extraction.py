@@ -52,7 +52,8 @@ def test_followup_remembers_supplied_facts_but_still_asks_about_unavailability()
         mock_extractor(preferred_time_text="10 AM").invoke.return_value,
     ]
     attempt = simulate_call(["1", "The washer leaks near Blue Gate", "I will not be home", "10 AM"], extractor=model)
-    assert attempt["transcript"][-1]["text"] == "Would you like to cancel or reschedule the visit?"
+    replies = [turn["text"] for turn in attempt["transcript"] if turn["speaker"] == "agent"]
+    assert replies.count("Would you like to keep, cancel, or reschedule the visit?") == 1
     assert attempt["decisions"][-1]["outcome"] == "clarify"
 
 

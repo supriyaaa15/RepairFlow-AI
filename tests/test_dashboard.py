@@ -46,23 +46,49 @@ def test_dashboard_presets_and_scoped_reset(pg, call_runs, monkeypatch):
     assert not app.exception
     assert [metric.value for metric in app.metric] == ["10", "3", "4", "0", "0"]
     for index, (preset, outcome) in enumerate(zip(app.selectbox(key="preset").options[1:], expected), 1):
+        selected = app.selectbox(key="visit").value
         app.selectbox(key="preset").set_value(preset).run()
+        assert app.selectbox(key="visit").value == selected
+        app.selectbox(key="visit").set_value(index).run()
         assert app.selectbox(key="visit").value == index
         click("Run workflow")
         result = app.session_state["result"]
         assert result["decision"]["outcome"] == outcome
         assert any(f"Visit #{index} · Mock customer {index:02} · Attempt" in c.value for c in app.caption)
-        assert call_runs.find_one({"_id": result["attempt_id"]})["decisions"][-1]["outcome"] == outcome
+        saved = call_runs.find_one({"_id": result["attempt_id"]})
+        assert saved["visit_id"] == index and saved["decisions"][-1]["outcome"] == outcome
         if index == 1:
             first_attempt = result["attempt_id"]
             click("Run workflow")
             assert app.session_state["result"]["attempt_id"] == first_attempt
         app.run()
         assert count("workflow_attempts") == index
+        if index == 7:
+            app.selectbox(key="visit").set_value(1).run()
+            assert "result" not in app.session_state
+            assert not next(b for b in app.button if b.label == "Run workflow").disabled
+            assert not any("Visit #7 · Mock customer 07 · Attempt" in c.value for c in app.caption)
+            assert count("workflow_attempts") == 7
+        if index == 8:
+            assert app.selectbox(key="visit").value == 8
+            assert next(b for b in app.button if b.label == "Run workflow").disabled
+            assert any("opted out of calls" in item.value for item in app.info)
     assert model.invoke.call_count == len(responses)
     assert [metric.value for metric in app.metric] == ["10", "3", "4", "0", "5"]
     assert conn.execute("SELECT count(*) AS n FROM visits WHERE status = 'review'").fetchone()["n"] == 4
     assert conn.execute("SELECT count(*) AS n FROM customers WHERE opted_out_at IS NOT NULL").fetchone()["n"] == 1
+
+    app.run()
+    app.selectbox(key="preset").set_value(app.selectbox(key="preset").options[7]).run()
+    app.selectbox(key="visit").set_value(1).run()
+    click("Run workflow")
+    audit = call_runs.find_one({"_id": app.session_state["result"]["attempt_id"]})
+    assert audit["visit_id"] == 1 and audit["decisions"][-1]["outcome"] == "faq_abstained"
+    workflow.run_call(graph, 7, ["How much will the repair cost?"])
+    app.run()
+    assert app.metric[-1].label == "Pending review attempts" and app.metric[-1].value == "7"
+    queue = next(table.value for table in app.dataframe if "Attempt" in table.value.columns)
+    assert list(queue["Visit"]).count(7) == 2 and len(queue) == 7
 
     click("Reset demo seed")
     assert any("Confirm the scoped reset" in error.value for error in app.error)
@@ -75,12 +101,12 @@ def test_dashboard_presets_and_scoped_reset(pg, call_runs, monkeypatch):
         click("Reset demo seed")
         assert any("Demo seed restored" in message.value for message in app.success)
         assert count("visits") == 10 and count("technicians") == 3 and count("waitlist_entries") == 4
-        assert count("call_responses") == 0 and count("workflow_attempts") == 8
+        assert count("call_responses") == 0 and count("workflow_attempts") == 10
         assert conn.execute("SELECT DISTINCT status, service_date FROM visits").fetchall() == [
             {"status": "held", "service_date": day}]
         assert conn.execute("SELECT opted_out_at FROM customers WHERE opted_out_at IS NOT NULL").fetchall() == []
         assert conn.execute("SELECT * FROM dashboard_reset_sentinel").fetchone()["value"] == 42
-        assert call_runs.count_documents({}) == 8
+        assert call_runs.count_documents({}) == 10
         assert [metric.value for metric in app.metric] == ["10", "3", "4", "0", "0"]
 
         new_visit = conn.execute("SELECT min(id) AS id FROM visits").fetchone()["id"]
@@ -89,8 +115,8 @@ def test_dashboard_presets_and_scoped_reset(pg, call_runs, monkeypatch):
         assert replay["replayed"] and replay["decision"]["outcome"] == "invalid_key"
         conflict = workflow.run_call(graph, new_visit, ["7"], attempt_id=first_attempt)
         assert conflict["decision"]["outcome"] == "attempt_conflict"
-        assert count("call_responses") == 0 and count("workflow_attempts") == 8
-        assert call_runs.count_documents({}) == 8
+        assert count("call_responses") == 0 and count("workflow_attempts") == 10
+        assert call_runs.count_documents({}) == 10
     finally:
         conn.execute("DROP TABLE dashboard_reset_sentinel")
         st.cache_resource.clear()

@@ -9,21 +9,21 @@ from psycopg import Error as PostgresError
 from psycopg.errors import UndefinedTable
 from pymongo.errors import PyMongoError
 
-from repairflow.scheduling import tomorrow
+from repairflow.scheduling import available_slots, tomorrow
 from repairflow.seed import seed_database
 from repairflow.storage import DEMO_SCHEMA, mongo_call_runs, postgres_connection
 from repairflow.workflow import build_workflow, run_call
 
 PRESETS = {
-    "Custom responses": (None, ""),
-    "1 · Invalid keypad choice": ("Mock customer 01", "7"),
-    "2 · No answer": ("Mock customer 02", "[no answer]"),
-    "3 · Confirms, then unavailable": ("Mock customer 03", "1\nActually, I will not be home"),
-    "4 · Vague time preference": ("Mock customer 04", "3\nCome sometime after lunch, maybe"),
-    "5 · Requested slot is full": ("Mock customer 05", "3\nThe washer leaks. Landmark: Blue Gate. Please come at 9 AM."),
-    "6 · Burning smell": ("Mock customer 06", "The washer has a burning smell"),
-    "7 · Unknown repair cost": ("Mock customer 07", "How much will the repair cost?"),
-    "8 · Stop future calls": ("Mock customer 08", "Do not call me again"),
+    "Custom responses": "",
+    "1 · Invalid keypad choice": "7",
+    "2 · No answer": "[no answer]",
+    "3 · Confirms, then unavailable": "1\nActually, I will not be home",
+    "4 · Vague time preference": "3\nCome sometime after lunch, maybe",
+    "5 · Requested slot is full": "3\nThe washer leaks. Landmark: Blue Gate. Please come at 9 AM.",
+    "6 · Burning smell": "The washer has a burning smell",
+    "7 · Unknown repair cost": "How much will the repair cost?",
+    "8 · Stop future calls": "Do not call me again",
 }
 STATUS_COLORS = {"held": "orange", "confirmed": "green", "review": "red", "cancelled": "gray"}
 
@@ -47,14 +47,13 @@ def window(visit):
     return f"{hour:02}:00–{hour + 1:02}:00"
 
 
-def set_preset(visits):
-    name, script = PRESETS[st.session_state.preset]
-    st.session_state.responses = script
-    for visit in visits:
-        if visit["customer"] == name and visit["status"] != "cancelled" and not visit["opted_out"]:
-            st.session_state.visit = visit["visit_id"]
-            st.session_state.language = "en"
-            return
+def set_preset():
+    st.session_state.responses = PRESETS[st.session_state.preset]
+
+
+def clear_result():
+    st.session_state.pop("request", None)
+    st.session_state.pop("result", None)
 
 
 def execute_request(request):
@@ -120,42 +119,48 @@ def show_result(result, visits):
         execute_request(request)
 
 
-def simulator(visits):
-    active = {v["visit_id"]: v for v in visits if v["status"] != "cancelled" and not v["opted_out"]}
+def simulator(visits, open_nines):
+    appointments = {v["visit_id"]: v for v in visits}
+    visit_id = None
     controls, output = st.columns([1, 1.45], gap="large")
     with controls:
         st.subheader("Call simulator")
-        if active:
-            st.selectbox("Scenario preset", PRESETS, key="preset", on_change=set_preset, args=(visits,))
-            st.selectbox("Mock appointment", active, key="visit", format_func=lambda id_: (
-                f"#{id_} · {active[id_]['customer']} · {window(active[id_])}"
+        if appointments:
+            st.selectbox("Scenario preset", PRESETS, key="preset", on_change=set_preset)
+            visit_id = st.selectbox("Mock appointment", appointments, key="visit", on_change=clear_result, format_func=lambda id_: (
+                f"#{id_} · {appointments[id_]['customer']} · {window(appointments[id_])}"
             ))
-            customer, _ = PRESETS[st.session_state.preset]
-            mismatched = bool(customer and active[st.session_state.visit]["customer"] != customer)
-            if mismatched:
-                st.info(f"Select {customer} for this preset. To use another appointment, choose Custom responses.")
+            selected = appointments[visit_id]
+            unavailable = selected["opted_out"] or selected["status"] == "cancelled"
+            if unavailable:
+                st.info("This customer opted out of calls." if selected["opted_out"] else "This appointment was cancelled.")
+            if st.session_state.preset.startswith("5 ·") and (
+                selected["start_hour"] == 9 or selected["service_date"] in open_nines or
+                not any(v["service_date"] == selected["service_date"] and v["start_hour"] == 9
+                        and v["status"] != "cancelled" for v in visits)
+            ):
+                st.info("This script requests 9 AM. To demonstrate a full replacement, select a booking at another hour on a day when every 9 AM slot is occupied.")
             with st.form("call_form"):
                 language = st.selectbox("Agent language", ("en", "hi"), key="language",
                                         format_func=lambda code: "English" if code == "en" else "Hindi")
                 text = st.text_area("Customer responses", key="responses", height=145,
                                     help="Enter one reply per line. Use [no answer] for silence.")
-                if st.form_submit_button("Run workflow", type="primary", disabled=mismatched):
+                if st.form_submit_button("Run workflow", type="primary", disabled=unavailable):
                     replies = [None if line.strip().casefold() == "[no answer]" else line
                                for line in text.splitlines() if line.strip()]
                     if not replies:
                         st.error("Enter a reply or use [no answer].")
                     else:
-                        visit_id = st.session_state.visit
                         payload = {"visit_id": visit_id, "responses": replies, "language": language}
                         previous = st.session_state.get("request", {})
                         if all(previous.get(key) == value for key, value in payload.items()):
                             st.info("This submission already has an attempt. Its result is shown beside the form.")
                         else:
-                            execute_request({**payload, "attempt_id": str(uuid4()), "before": active[visit_id]})
+                            execute_request({**payload, "attempt_id": str(uuid4()), "before": selected})
         else:
             st.info("No appointments are eligible for simulated contact. Use the demo reset to restore the seed.")
     with output:
-        if "result" in st.session_state:
+        if "result" in st.session_state and st.session_state.request["visit_id"] == visit_id:
             show_result(st.session_state.result, visits)
         else:
             st.info("Run a scripted call to see its transcript, booking decision, and audit details here.")
@@ -192,6 +197,8 @@ def main():
     try:
         with postgres_connection() as conn:
             visits = visit_rows(conn)
+            open_nines = {day for day in {v["service_date"] for v in visits}
+                          if any(slot["start_hour"] == 9 for slot in available_slots(conn, day))}
             technicians = conn.execute("SELECT count(*) AS n FROM technicians").fetchone()["n"]
             waitlist = conn.execute("""SELECT c.name AS customer, w.service_date, w.acceptable_hours, w.status,
                                      w.auto_book_consent AS consent, c.opted_out_at IS NOT NULL AS opted_out
@@ -216,13 +223,13 @@ def main():
     handoffs.sort(key=lambda doc: doc["handoff"]["priority"] != "urgent")
     for col, (label, count) in zip(st.columns(5), (
         ("Visits", len(visits)), ("Technicians", technicians), ("Waitlisted", sum(w["status"] == "waiting" for w in waitlist)),
-        ("Confirmed", sum(v["dispatch_ready"] for v in visits)), ("Pending review", len(handoffs) if audit is not None else "—"),
+        ("Confirmed", sum(v["dispatch_ready"] for v in visits)), ("Pending review attempts", len(handoffs) if audit is not None else "—"),
     )):
         col.metric(label, count)
 
     call_tab, schedule_tab, queues_tab, audit_tab = st.tabs(["Call simulator", "Technician schedule", "Waitlist & review", "Audit log"])
     with call_tab:
-        simulator(visits)
+        simulator(visits, open_nines)
     with schedule_tab:
         st.subheader("Technician schedule")
         st.caption("All seeded appointment states · Times in Asia/Kolkata")
@@ -236,6 +243,7 @@ def main():
         st.subheader("Waitlist")
         st.dataframe(waitlist, hide_index=True)
         st.subheader("Human review queue")
+        st.caption("One row per flagged attempt. A visit can have several attempts.")
         if audit is not None:
             if handoffs:
                 st.dataframe([{"Attempt": doc["_id"], "Visit": doc["visit_id"], **doc["handoff"]} for doc in handoffs], hide_index=True)
