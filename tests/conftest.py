@@ -12,6 +12,10 @@ from repairflow.seed import SEED_TABLES, seed_database
 from repairflow.storage import postgres_connection
 
 
+def pytest_addoption(parser):
+    parser.addoption("--live-groq", action="store_true", help="Run the opt-in Groq extraction checks")
+
+
 @pytest.fixture(scope="session", autouse=True)
 def database_config():
     load_dotenv(Path(__file__).resolve().parents[1] / ".env")

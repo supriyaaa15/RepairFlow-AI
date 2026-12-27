@@ -29,3 +29,15 @@ Review represents uncertainty about dispatch. The reservation remains in the par
 
 **How does opting out affect waitlist promotion?**
 Promotion locks and checks the customer row before selecting the oldest eligible entry. An opt-out that commits first excludes the customer. An existing reservation keeps its status because recording an opt-out changes contact preferences.
+
+**Why is pressing 1 only provisional?**
+It records the initial choice. A later “I will not be home” sets a confirmation conflict and prompts the customer to cancel or choose a different time. The booking agents never write appointment changes.
+
+**What does structured output validate, and what does Python still check?**
+Pydantic validates types and allowed categories. Groq once rejected an `opt_out` boolean sent as a quoted string. It also returned a valid `available` label based only on a confirmation. We clarified the boolean instructions and used deterministic checks for availability, verbatim evidence, ambiguous times, and explicit safety or opt-out cues. Slot availability still comes from PostgreSQL in the scheduling stage.
+
+**How is customer text kept separate from model instructions?**
+The system prompt describes extraction, and the human turn carries JSON data. Common explicit model directives go straight to review. A schema-valid string can still be copied from misleading text, so the prompt, verbatim evidence checks, and deterministic guards work together. The agents have no path that changes bookings.
+
+**What happens when an audit ID is reused?**
+An exact replay leaves one stored record. PostgreSQL checks the data behind a duplicate event ID, and MongoDB sets a complete snapshot only on insert. A conflicting replay is reported without overwriting the original.

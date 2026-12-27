@@ -6,9 +6,13 @@ from contextlib import contextmanager
 import psycopg
 from psycopg import sql
 from psycopg.rows import dict_row
-from pymongo import MongoClient
+from pymongo import MongoClient, ReturnDocument
 
 DEMO_SCHEMA = "repairflow_demo"
+
+
+class CallAuditConflict(ValueError):
+    """An existing audit identifier was reused for different data."""
 
 
 @contextmanager
@@ -27,11 +31,21 @@ def mongo_call_runs():
 
 
 def record_call_response(conn, event_id, attempt_id, visit_id, kind, *, keypad_value=None, reason=None):
-    return conn.execute(
+    values = (attempt_id, visit_id, kind, keypad_value, reason)
+    inserted = conn.execute(
         """INSERT INTO call_responses (event_id, attempt_id, visit_id, response_kind, keypad_value, reason)
            VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (event_id) DO NOTHING""",
-        (event_id, attempt_id, visit_id, kind, keypad_value, reason),
+        (event_id, *values),
     ).rowcount == 1
+    if not inserted:
+        existing = conn.execute(
+            """SELECT attempt_id, visit_id, response_kind, keypad_value, reason
+               FROM call_responses WHERE event_id = %s""",
+            (event_id,),
+        ).fetchone()
+        if existing is None or tuple(existing.values()) != values:
+            raise CallAuditConflict("Call event ID already belongs to a different response")
+    return inserted
 
 
 def save_call_run(collection, attempt_id, visit_id, *, transcript, extractions, decisions, handoff=None):
@@ -44,7 +58,11 @@ def save_call_run(collection, attempt_id, visit_id, *, transcript, extractions, 
         "decisions": decisions,
         "handoff": handoff or {"required": False},
     }
-    collection.replace_one({"_id": document["_id"]}, document, upsert=True)
+    stored = collection.find_one_and_update(
+        {"_id": document["_id"]}, {"$setOnInsert": document}, upsert=True, return_document=ReturnDocument.AFTER
+    )
+    if stored != document:
+        raise CallAuditConflict("Call attempt ID already belongs to a different snapshot")
 
 
 def human_handoffs(collection):

@@ -1,6 +1,6 @@
 # RepairFlow AI
 
-RepairFlow AI is a text simulation of repair-visit confirmation and scheduling for the Shramii AI/ML internship assignment. The current implementation covers service checks, mock database setup, and deterministic scheduling.
+RepairFlow AI is a text simulation of repair-visit confirmation and scheduling for the Shramii AI/ML internship assignment. The current implementation includes the mock databases, scheduling functions, keypad simulator, and bilingual detail extraction.
 
 ## Local setup
 
@@ -45,6 +45,18 @@ MongoDB stores a flexible snapshot of each call with transcript turns, extracted
 ```javascript
 db.call_runs.find({ "handoff.required": true }, { visit_id: 1, handoff: 1 })
 ```
+
+## Simulate a call
+
+```powershell
+.\.venv\Scripts\python.exe -m repairflow call --response 7 --response
+.\.venv\Scripts\python.exe -m repairflow call --response 1 --response 'Actually, I will not be home'
+.\.venv\Scripts\python.exe -X utf8 -m pytest -q -s tests/test_extraction.py -k live --live-groq
+```
+
+Each `--response` adds one mock turn. A final `--response` with no value simulates no answer. Use `--language hi` for Hindi prompts and `--visit-id` with an existing mock visit ID to save an attempt to PostgreSQL and MongoDB. Omitting the visit ID previews the JSON. Keypad-only previews require no provider key. The agents gather intent and details while the booking stays unchanged.
+
+Free-text extraction uses `GROQ_MODEL` and `GROQ_API_KEY`. Its output preserves the original message and separates the stated time phrase from its precision. Even an explicit time is a preference the scheduler must validate. Ordinary pytest runs use mocked model responses. The [JSONL samples](data/training.jsonl) use the same extraction schema and are examples for submission.
 
 ## Troubleshooting
 

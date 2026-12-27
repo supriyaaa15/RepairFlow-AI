@@ -1,6 +1,7 @@
 """Seed the demo and display tomorrow's technician schedule."""
 
 import argparse
+import json
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -19,8 +20,22 @@ def main():
     seed.add_argument("--reset", action="store_true", help="Replace mock SQL data in repairflow_demo")
     commands.add_parser("schedule", help="Show tomorrow's bookings grouped by technician")
     commands.add_parser("handoffs", help="List saved human review cases in MongoDB")
+    call = commands.add_parser("call", help="Simulate a call using mock customer replies")
+    call.add_argument("--response", action="append", nargs="?", required=True, help="Repeat per turn; omit the value for no answer")
+    call.add_argument("--language", choices=("en", "hi"), default="en", help="Language of the simulated agent")
+    call.add_argument("--visit-id", type=int, help="Persist the attempt for this demo visit; omit for a preview")
     args = parser.parse_args()
     load_dotenv(ROOT / ".env")
+    if args.command == "call":
+        from .simulation import save_attempt, simulate_call
+
+        attempt = simulate_call(args.response, language=args.language)
+        print(json.dumps(attempt, indent=2))
+        if args.visit_id is not None:
+            failures = save_attempt(args.visit_id, attempt)
+            if failures:
+                parser.exit(1, "\n".join(failures) + "\n")
+        return
     if args.command == "handoffs":
         with mongo_call_runs() as collection:
             for case in human_handoffs(collection):
