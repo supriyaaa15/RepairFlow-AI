@@ -1,0 +1,62 @@
+[
+  {
+    "id": "fee-inspection",
+    "kind": "listed_price",
+    "aliases": ["inspection fee", "inspection charge", "service charge", "visit fee", "visit charge", "diagnostic fee", "जांच शुल्क", "जाँच शुल्क", "विज़िट शुल्क", "checking charge", "jaanch shulk", "visit ka charge", "visit ka kitna"],
+    "answers": {
+      "en": "In this fictional demo, the inspection visit fee is ₹299.",
+      "hi": "इस काल्पनिक डेमो में जाँच विज़िट का शुल्क ₹299 है।",
+      "hi_latn": "Is kalpanik demo mein inspection visit ki fee ₹299 hai."
+    }
+  },
+  {
+    "id": "repair-washer-filter-cleaning",
+    "kind": "listed_price",
+    "aliases": ["washing machine drain filter cleaning", "washer drain filter cleaning", "washing machine drain filter saaf", "वॉशिंग मशीन ड्रेन फिल्टर सफाई", "वॉशिंग मशीन का ड्रेन फिल्टर साफ"],
+    "answers": {
+      "en": "In this fictional demo, washing machine drain filter cleaning costs ₹449 for labor. Parts and the inspection fee are separate.",
+      "hi": "इस काल्पनिक डेमो में वॉशिंग मशीन के ड्रेन फिल्टर की सफाई का श्रम शुल्क ₹449 है। पुर्जों और जाँच का शुल्क अलग है।",
+      "hi_latn": "Is kalpanik demo mein washing machine drain filter cleaning ka labor charge ₹449 hai. Parts aur inspection fee alag hain."
+    }
+  },
+  {
+    "id": "faq-supported-appliances",
+    "kind": "policy",
+    "aliases": ["supported appliances", "which appliances", "what appliances", "repair washing machines", "repair refrigerators", "repair microwaves", "repair air conditioners", "कौन से उपकरण", "किन उपकरणों", "kaun se appliances", "kaun se upkaran"],
+    "answers": {
+      "en": "This fictional demo covers washing machines, refrigerators, microwaves, and split air conditioners.",
+      "hi": "इस काल्पनिक डेमो में वॉशिंग मशीन, फ्रिज, माइक्रोवेव और स्प्लिट एसी शामिल हैं।",
+      "hi_latn": "Is kalpanik demo mein washing machine, fridge, microwave aur split AC cover hote hain."
+    }
+  },
+  {
+    "id": "faq-visit-preparation",
+    "kind": "policy",
+    "aliases": ["prepare for the visit", "prepare for a visit", "before the technician arrives", "what should i have ready", "visit ki taiyari", "विज़िट की तैयारी", "तकनीशियन आने से पहले"],
+    "answers": {
+      "en": "For this fictional visit, have the model number and a description of the problem ready for the technician.",
+      "hi": "इस काल्पनिक विज़िट के लिए मॉडल नंबर और समस्या का विवरण तकनीशियन के लिए तैयार रखें।",
+      "hi_latn": "Is kalpanik visit ke liye model number aur dikkat ka vivaran technician ke liye taiyar rakhein."
+    }
+  },
+  {
+    "id": "faq-labor-warranty",
+    "kind": "policy",
+    "aliases": ["labor warranty", "labour warranty", "service warranty", "repair warranty", "how long is the warranty", "काम की वारंटी", "मरम्मत की वारंटी", "repair ki warranty", "warranty kitne din"],
+    "answers": {
+      "en": "This fictional demo has a 30-day labor warranty for the same repaired fault. Replacement parts have separate terms.",
+      "hi": "इस काल्पनिक डेमो में उसी ठीक की गई समस्या पर 30 दिन की श्रम वारंटी है। बदले हुए पुर्जों की शर्तें अलग हैं।",
+      "hi_latn": "Is kalpanik demo mein usi theek ki gayi dikkat par 30 din ki labor warranty hai. Badle hue parts ki shartein alag hain."
+    }
+  },
+  {
+    "id": "faq-price-estimate",
+    "kind": "policy",
+    "aliases": ["when do i get a quote", "how is a quote prepared", "how do you estimate", "when is the repair estimate", "estimate kab milega", "अनुमान कब मिलेगा", "कोटेशन कब"],
+    "answers": {
+      "en": "In this fictional demo, a technician gives an estimate after diagnosis. Compressor and control-board repair costs are intentionally unpublished.",
+      "hi": "इस काल्पनिक डेमो में तकनीशियन जाँच के बाद अनुमान देता है। कंप्रेसर और कंट्रोल बोर्ड की मरम्मत की दरें प्रकाशित नहीं हैं।",
+      "hi_latn": "Is kalpanik demo mein technician jaanch ke baad estimate deta hai. Compressor aur control board repair ki daren di nahi gayi hain."
+    }
+  }
+]

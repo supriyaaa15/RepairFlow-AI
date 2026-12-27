@@ -8,7 +8,8 @@ from psycopg import Error as PostgresError
 from psycopg.types.json import Jsonb
 from pymongo.errors import PyMongoError
 
-from .decision import Decision, decide, load_visit
+from .decision import Decision, decide, faq_turn, load_visit
+from .knowledge import FaqResult, answer_faq, retriever
 from .simulation import Conversation, calling_turn, detail_turn, record_attempt_events, start_call
 from .storage import CallAuditConflict, mongo_call_runs, postgres_connection, record_call_response, save_call_run
 
@@ -18,6 +19,7 @@ class WorkflowState(Conversation, total=False):
     visit_version: str
     preflight: str
     decision: Decision
+    faq: FaqResult
     execution: str
     replayed: bool
     audit_errors: list[str]
@@ -56,7 +58,8 @@ def _unverified():
             "audit_errors": ["SQL workflow result could not be verified"]}
 
 
-def build_workflow(*, postgres=postgres_connection, mongo=mongo_call_runs, extractor=None):
+def build_workflow(*, postgres=postgres_connection, mongo=mongo_call_runs, extractor=None,
+                   faq_retrieval=retriever, faq_generator=None):
     def load_attempt(state):
         try:
             with postgres() as conn:
@@ -79,6 +82,13 @@ def build_workflow(*, postgres=postgres_connection, mongo=mongo_call_runs, extra
             start["turn"] = {"raw": None, "kind": "no_answer", "outcome": "no_answer", "reply": None}
         return start
 
+    def faq_answer(state):
+        turn = faq_turn(state)
+        language = turn["language"]
+        if language not in {"en", "hi", "hi_latn"}:
+            language = state["language"]
+        return {"faq": answer_faq(turn["raw_message"], language, retrieval=faq_retrieval, generator=faq_generator)}
+
     def schedule(state):
         attempt_id = UUID(state["attempt_id"])
         try:
@@ -95,7 +105,9 @@ def build_workflow(*, postgres=postgres_connection, mongo=mongo_call_runs, extra
                 decision, handoff = decide(conn, state, visit)
                 transcript = state["transcript"]
                 reply = FINAL_REPLIES.get(decision["outcome"])
-                if reply:
+                if "faq" in decision:
+                    transcript = [*transcript, {"speaker": "agent", "text": decision["faq"]["answer"]}]
+                elif reply:
                     transcript = [*transcript, {"speaker": "agent", "text": reply[0 if state["language"] == "en" else 1]}]
                 terminal_id = uuid5(attempt_id, "workflow_decision")
                 snapshot = {"transcript": transcript, "extractions": state["extractions"], "handoff": handoff,
@@ -125,13 +137,13 @@ def build_workflow(*, postgres=postgres_connection, mongo=mongo_call_runs, extra
             return END
         if state["handoff"]["required"]:
             return "human_handoff"
-        if state["decision"]["outcome"] == "faq_pending":
-            return "faq_pending"
         return "audit"
 
     def next_turn(state):
         # These are replies already supplied by the simulator, including any corrections.
-        return "calling" if state["cursor"] < len(state["responses"]) else "decision"
+        if state["cursor"] < len(state["responses"]):
+            return "calling"
+        return "faq_answer" if faq_turn(state) else "decision"
 
     def after_load(state):
         if "execution" in state:
@@ -144,16 +156,17 @@ def build_workflow(*, postgres=postgres_connection, mongo=mongo_call_runs, extra
     graph.add_node("details", lambda state: detail_turn(state, extractor))
     graph.add_node("decision", schedule)
     graph.add_node("human_handoff", audit)
-    graph.add_node("faq_pending", audit)
+    graph.add_node("faq_answer", faq_answer)
     graph.add_node("audit", audit)
-    destinations = ["audit", "human_handoff", "faq_pending", END]
+    destinations = ["audit", "human_handoff", END]
     graph.add_edge(START, "load_attempt")
-    graph.add_conditional_edges("load_attempt", after_load, ["calling", "decision", *destinations])
+    graph.add_conditional_edges("load_attempt", after_load, ["calling", "decision", "faq_answer", *destinations])
     graph.add_conditional_edges("calling", lambda state: "details" if state["turn"]["kind"] == "text" else next_turn(state),
                                 ["details", "calling", "decision"])
-    graph.add_conditional_edges("details", next_turn, ["calling", "decision"])
+    graph.add_conditional_edges("details", next_turn, ["calling", "faq_answer", "decision"])
+    graph.add_edge("faq_answer", "decision")
     graph.add_conditional_edges("decision", after_schedule, destinations)
-    for terminal in ("human_handoff", "faq_pending", "audit"):
+    for terminal in ("human_handoff", "audit"):
         graph.add_edge(terminal, END)
     return graph.compile()
 

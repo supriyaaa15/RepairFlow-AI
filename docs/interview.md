@@ -53,3 +53,12 @@ Opting out is a durable contact preference. An explicit cancellation and an opt-
 
 **What if two different attempts try to reschedule the same visit?**
 Both can start from the same booking. The decision node locks the visit and compares its row version with the one seen at the start of the call. The second attempt detects the changed booking, queues review, and leaves the winning reservation alone. An identical attempt replay instead reads the committed result, even after opt-out.
+
+**Why use lexical retrieval for the FAQ?**
+There are six short entries and no local embedding runtime. Whole-phrase matching with multilingual aliases makes pricing scope easy to inspect and reproduce. It can miss unfamiliar paraphrases, so the workflow abstains on a weak match.
+
+**How do you stop a model from inventing a price even when it cites a real source?**
+Python checks the retrieved source ID and the exact approved answer for the selected language. A different amount, unapproved wording, or unsupported question goes to human review. The result keeps both the retrieved IDs and the accepted citation, when there is one.
+
+**How is a failed LangSmith trace different from an FAQ abstention?**
+An abstention is a successful workflow decision with a persisted handoff. The controlled trace injects a real audit-node exception after the PostgreSQL commit. The graph root records a technical error while the SQL result remains recoverable by replay.

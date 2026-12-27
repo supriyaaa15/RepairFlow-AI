@@ -10,6 +10,7 @@ import pytest
 from psycopg.errors import OperationalError
 from pymongo.errors import ConnectionFailure
 
+from repairflow.knowledge import load_knowledge
 from repairflow.scheduling import available_slots
 from repairflow.seed import seed_database
 from repairflow.storage import postgres_connection
@@ -44,7 +45,7 @@ def workflow(pg, call_runs):
      "clarification_required", "review", "human_handoff"),
     (["3", appointment("10 AM")[0]], appointment("10 AM")[1], "slot_unavailable", "review", "human_handoff"),
     (["The washer has a burning smell"], extraction(), "human_review", "review", "human_handoff"),
-    (["How much will the repair cost?"], extraction(intent="question"), "faq_pending", "held", "faq_pending"),
+    (["How much will the repair cost?"], extraction(intent="question"), "faq_abstained", "held", "human_handoff"),
     (["Do not call me again"], extraction(), "opted_out", "held", "audit"),
 ], ids=["invalid-key", "no-answer", "contradiction", "vague", "full", "urgent", "faq", "opt-out"])
 def test_mandatory_scenarios_through_compiled_graph(workflow, responses, reply, outcome, status, node):
@@ -72,8 +73,11 @@ def test_mandatory_scenarios_through_compiled_graph(workflow, responses, reply, 
     if outcome == "human_review":
         assert doc["handoff"]["priority"] == "urgent"
         assert any("Stop using the appliance" in (turn["text"] or "") for turn in doc["transcript"])
-    if outcome == "faq_pending":
-        assert decision["faq_question"] == responses[0]
+    if outcome == "faq_abstained":
+        assert "faq_answer" in visited and doc["handoff"]["required"]
+        assert decision["faq"]["question"] == responses[0]
+        assert decision["faq"]["abstention_reason"] == "unknown_price"
+        assert doc["transcript"][-1]["text"] == decision["faq"]["answer"]
     assert conn.execute("SELECT count(*) AS n FROM call_responses WHERE attempt_id = %s", (attempt,)).fetchone()["n"] == len(responses) + 1
 
 
@@ -231,6 +235,59 @@ def test_audit_failure_keeps_booking_and_replay_repairs_snapshot(pg, call_runs):
     assert retry["replayed"] and retry["audit_errors"] == []
     assert conn.execute("SELECT count(*) AS n FROM visits WHERE slot_id = 1").fetchone()["n"] == 2
     assert call_runs.count_documents({}) == 1
+
+
+def test_faq_replay_repairs_audit_without_generation_or_booking_changes(pg, call_runs):
+    conn, schema, _ = pg
+    question = "What is the inspection fee?"
+    source = next(entry for entry in load_knowledge() if entry["id"] == "fee-inspection")
+    generator = Mock(**{"invoke.return_value": {"outcome": "answered", "answer": source["answers"]["en"],
+                                               "source_id": source["id"]}})
+    # A question still maps to FAQ if extraction guesses a booking intent.
+    extractor = Mock(**{"invoke.return_value": extraction(intent="confirm")})
+    postgres = lambda: postgres_connection(schema)
+    graph = build_workflow(postgres=postgres, mongo=Mock(side_effect=ConnectionFailure("mock outage")),
+                           extractor=extractor, faq_generator=generator)
+    first = run_call(graph, 1, ["1", question])
+    assert first["execution"] == "committed" and first["decision"]["outcome"] == "faq_answered"
+    assert first["audit_errors"]
+    graph = build_workflow(postgres=postgres, mongo=lambda: nullcontext(call_runs), extractor=extractor, faq_generator=generator)
+    retry = run_call(graph, 1, ["1", question], attempt_id=first["attempt_id"])
+    assert retry["replayed"] and retry["decision"] == first["decision"] and retry["audit_errors"] == []
+    assert extractor.invoke.call_count == generator.invoke.call_count == 1
+    assert conn.execute("SELECT slot_id, status FROM visits WHERE id = 1").fetchone() == {"slot_id": 1, "status": "held"}
+    assert conn.execute("SELECT count(*) AS n FROM call_responses").fetchone()["n"] == 3
+    doc = call_runs.find_one({"_id": first["attempt_id"]})
+    assert doc["decisions"][-1]["faq"] == first["decision"]["faq"]
+    assert doc["transcript"][-1]["text"] == source["answers"]["en"]
+
+
+@pytest.mark.parametrize(("first_reply", "expected"), [
+    ("The machine has a burning smell", "human_review"),
+    ("Do not call me again", "opted_out"),
+])
+def test_urgent_and_opt_out_paths_skip_faq_retrieval(pg, call_runs, first_reply, expected):
+    _, schema, _ = pg
+    extractor = Mock(**{"invoke.return_value": extraction(intent="question")})
+    search = Mock()
+    graph = build_workflow(postgres=lambda: postgres_connection(schema), mongo=lambda: nullcontext(call_runs),
+                           extractor=extractor, faq_retrieval=search)
+    result = run_call(graph, 1, [first_reply, "What is the inspection fee?"])
+    assert result["decision"]["outcome"] == expected and "faq" not in result["decision"]
+    search.invoke.assert_not_called()
+
+
+def test_faq_provider_failure_is_audited_without_updating_booking(pg, call_runs):
+    conn, schema, _ = pg
+    extractor = Mock(**{"invoke.return_value": extraction(intent="question")})
+    generator = Mock(**{"invoke.side_effect": TimeoutError("mock provider outage")})
+    graph = build_workflow(postgres=lambda: postgres_connection(schema), mongo=lambda: nullcontext(call_runs),
+                           extractor=extractor, faq_generator=generator)
+    result = run_call(graph, 1, ["What is the inspection fee?"])
+    assert result["execution"] == "committed" and result["decision"]["outcome"] == "faq_abstained"
+    assert result["decision"]["faq"]["abstention_reason"] == "model_error" and result["handoff"]["required"]
+    assert conn.execute("SELECT status FROM visits WHERE id = 1").fetchone()["status"] == "held"
+    assert call_runs.count_documents({"handoff.required": True}) == 1
 
 
 def test_sql_audit_failure_rolls_back_booking_and_attempt(workflow, monkeypatch):

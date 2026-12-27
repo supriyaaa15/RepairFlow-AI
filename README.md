@@ -1,6 +1,6 @@
 # RepairFlow AI
 
-RepairFlow AI is a text simulation of repair-visit confirmation and scheduling for the Shramii AI/ML internship assignment. LangGraph connects the keypad simulator, bilingual detail extraction, deterministic scheduling, and the audit record.
+RepairFlow AI is a text simulation of repair-visit confirmation and scheduling for the Shramii AI/ML internship assignment. LangGraph connects the keypad simulator, bilingual extraction, deterministic scheduling, grounded FAQ answers, and audit persistence.
 
 ## Local setup
 
@@ -70,13 +70,31 @@ flowchart LR
     Load -->|contact skipped| Decision
     Decision --> Audit[MongoDB audit]
     Decision --> Handoff[Human review queue]
-    Decision --> FAQ[FAQ route pending retrieval]
+    Detail -->|question| FAQ[Retrieve and verify FAQ answer]
+    FAQ --> Decision
     Load -->|exact replay| Saved[Reuse saved outcome and retry audit]
 ```
 
 An opt-out stops future automated calls and preserves the reservation on its own. An explicit, unambiguous cancellation combined with an opt-out commits both actions. Urgent or contradictory replies keep the reservation under review while the opt-out still takes effect. The scheduler uses the keypad and clear customer wording to authorize changes. A move requires one exact one-hour window on the service day and a free technician. If several technicians are available, the scheduler picks the first in slot order. An unresolved correction, vague time, or full window keeps the original slot reserved with dispatch withheld.
 
-Seven mandatory scenarios are implemented end to end. The price-question scenario verifies routing only. It records `faq_pending` and the original question, with retrieval and the customer answer planned for Milestone 5.
+All eight mandatory scenarios have end-to-end coverage. A general repair-cost question retrieves only supported context, abstains when the requested quote is unavailable, and adds the case to human review while preserving the booking. The audit records the original question, retrieved IDs, accepted source ID, answer, and abstention reason. Urgency and explicit opt-out come before FAQ handling.
+
+### FAQ and fictional price list
+
+The [knowledge base](data/knowledge.json) holds six mock policies and prices with stable source IDs. Lexical retrieval matches complete English, Hindi, and Romanized Hindi phrases after Unicode normalization and ranks them by phrase length. Unlisted paraphrases can miss, and overlapping topics cause conservative abstention.
+
+Groq receives eligible retrieved entries and the original question in a structured prompt. A price alias must be the subject of the question. The inspection fee applies to the inspection visit, and the washer drain-filter cleaning rate applies to explicitly requested labor. Parts costs and total repair estimates go to human assistance. Python requires the retrieved source ID and its approved localized wording, and rejects changes to amounts or wording. All listed prices and policies are fictional.
+
+```powershell
+.\.venv\Scripts\python.exe -m repairflow call --visit-id 1 --response 'What is the inspection fee?'
+.\.venv\Scripts\python.exe -m repairflow call --visit-id 1 --response 'How much will the repair cost?'
+.\.venv\Scripts\python.exe -X utf8 -m pytest -q -s tests/test_knowledge.py -k live --live-groq
+.\.venv\Scripts\python.exe -X utf8 -m pytest -q -s tests/test_workflow_traces.py --live-groq
+```
+
+The trace test uses disposable database data, writes a successful FAQ workflow, forces a technical exception in a separate MongoDB audit node, and checks both root runs remotely. Business abstention is an expected committed outcome. The controlled failure throws an exception after the SQL result is committed. Trace links use the configured AWS US workspace.
+
+The two current traces use workspace-only links. For reviewers without workspace access, include redacted screenshots or exported trace evidence showing each run ID, the root result, and the relevant FAQ or audit span. The failed trace includes local traceback paths that should be redacted before sharing. LangSmith public sharing makes the linked run accessible to anyone with the link. [LangSmith trace sharing](https://docs.langchain.com/langsmith/manage-trace)
 
 PostgreSQL commits the attempt result, call events, and any scheduling change together. Two requests using the same attempt ID compete for a unique row, and a different request with that ID is rejected. Distinct calls for the same visit compare its row version under lock before changing the booking. A stale call queues review and preserves the newer booking. MongoDB is written after the SQL commit. A failed MongoDB write is reported in `audit_errors`, and an identical retry rebuilds the snapshot from the committed SQL result, even after a customer has opted out. If the SQL result cannot be verified, the CLI reports `database_error`; retry with the same attempt ID. Concurrent requests may both reach the model before one wins the SQL claim. There is no automatic work after a process exits, and the operator queue does not provide interactive resume. Set `LANGSMITH_TRACING=true` with the existing LangSmith settings to trace the compiled graph.
 

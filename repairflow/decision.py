@@ -5,6 +5,7 @@ from typing import NotRequired, TypedDict
 from unicodedata import normalize
 
 from .extraction import CLOCK, OPT_OUT, QUALIFIER
+from .knowledge import FaqResult
 from .scheduling import available_slots, cancel_visit, confirm_visit, hold_for_review, record_opt_out, reschedule_visit
 
 CANCEL = re.compile(
@@ -29,6 +30,7 @@ TIME_REQUEST = re.compile(
     r"|बजे (?:आइए|आना|की विज़िट पक्की)|समय बदल|\bbaje (?:aaiye|aana)\b|\btime badal\b"
 )
 TIME_WITHDRAWAL = re.compile(r"\b(?:that time (?:won['’]t|doesn['’]t) work|can['’]t make (?:it|that time|the appointment))\b")
+QUESTION = re.compile(r"^(?:please tell me\b|how\b|what\b|which\b|when\b|do you\b|is there\b)|[?？]|कितन[ाीे]|क्या|कौन|\b(?:kitna|kitni|kya|kaun)\b")
 
 
 class Decision(TypedDict):
@@ -36,7 +38,7 @@ class Decision(TypedDict):
     reason: str
     promoted_visit_id: NotRequired[int | None]
     slot_id: NotRequired[int]
-    faq_question: NotRequired[str]
+    faq: NotRequired[FaqResult]
     opted_out: NotRequired[bool]
 
 
@@ -72,6 +74,19 @@ def explicit_cancellation(text):
     if "?" in text or CONDITIONAL.search(text) or CANCEL_WITHDRAWAL.search(text):
         return False
     return any(CANCEL.search(clause.strip()) for clause in CLAUSE_BREAK.split(text))
+
+
+def faq_turn(state):
+    details = state["extractions"]
+    if state["turn"]["kind"] != "text" or not details or state.get("availability_unresolved"):
+        return None
+    if any(d["urgent"] or d["opt_out"] or d["confirmation_conflict"] or d["extraction_error"] for d in details):
+        return None
+    latest = details[-1]
+    raw = normalize("NFC", latest["raw_message"]).strip().casefold()
+    if latest["intent"] == "question" or QUESTION.search(raw):
+        return latest
+    return None
 
 
 def decide(conn, state, visit):
@@ -136,6 +151,12 @@ def decide(conn, state, visit):
                       "clarification_required", opted_out=opted_out)
     if any(item["extraction_error"] or (item["opt_out"] and not opted_out) for item in details):
         return review("A customer reply could not be verified safely and needs human review.", opted_out=opted_out)
+    if faq := state.get("faq"):
+        if faq["outcome"] == "answered":
+            return result("faq_answered", "The answer is backed by a verified mock knowledge entry.", faq=faq)
+        reason = f"The FAQ question needs human assistance ({faq['abstention_reason']})."
+        handoff.update(required=True, reason=reason, priority="normal")
+        return result("faq_abstained", reason, faq=faq)
     if keypad_cancel or text_cancel:
         changed, promoted = cancel_visit(conn, visit_id)
         if changed:
@@ -149,9 +170,6 @@ def decide(conn, state, visit):
 
     if state.get("availability_unresolved"):
         return review("The customer said they would be unavailable. Please clarify whether to cancel or move the visit.", "clarification_required")
-    if latest and latest["intent"] == "question":
-        return result("faq_pending", "The customer asked a question. The FAQ step is pending.", faq_question=latest["raw_message"])
-
     # A model intent alone cannot authorize a booking change.
     action = state.get("menu_intent")
     for item in details:
