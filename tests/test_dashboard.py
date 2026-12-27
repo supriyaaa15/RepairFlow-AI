@@ -1,0 +1,96 @@
+import json
+from contextlib import nullcontext
+from pathlib import Path
+from unittest.mock import Mock
+
+import streamlit as st
+from streamlit.testing.v1 import AppTest
+
+from repairflow import storage, workflow
+from test_workflow import extraction
+
+
+def test_dashboard_presets_and_scoped_reset(pg, call_runs, monkeypatch):
+    conn, schema, day = pg
+    connect = storage.postgres_connection
+    responses = {
+        "Actually, I will not be home": extraction(intent="confirm"),
+        "Come sometime after lunch, maybe": extraction(preferred_time_text="after lunch, maybe"),
+        "The washer leaks. Landmark: Blue Gate. Please come at 9 AM.": extraction(
+            appliance_problem="washer leaks", landmark="Blue Gate", preferred_time_text="9 AM"),
+        "The washer has a burning smell": extraction(),
+        "How much will the repair cost?": extraction(intent="question"),
+        "Do not call me again": extraction(),
+    }
+    model = Mock()
+    model.invoke.side_effect = lambda prompt: responses[json.loads(prompt["customer_data"])["message"]]
+    graph = workflow.build_workflow(postgres=lambda: connect(schema), mongo=lambda: nullcontext(call_runs),
+                                    extractor=model)
+    monkeypatch.setattr(storage, "postgres_connection", lambda: connect(schema))
+    monkeypatch.setattr(storage, "mongo_call_runs", lambda: nullcontext(call_runs))
+    monkeypatch.setattr(storage, "DEMO_SCHEMA", schema)
+    monkeypatch.setattr(workflow, "build_workflow", lambda **_: graph)
+    st.cache_resource.clear()
+
+    def count(table):
+        return conn.execute(f"SELECT count(*) AS n FROM {table}").fetchone()["n"]
+
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=30).run()
+
+    def click(label):
+        next(button for button in app.button if button.label == label).click().run()
+        assert not app.exception
+
+    expected = ["invalid_key", "no_answer", "clarification_required", "clarification_required",
+                "slot_unavailable", "human_review", "faq_abstained", "opted_out"]
+    assert not app.exception
+    assert [metric.value for metric in app.metric] == ["10", "3", "4", "0", "0"]
+    for index, (preset, outcome) in enumerate(zip(app.selectbox(key="preset").options[1:], expected), 1):
+        app.selectbox(key="preset").set_value(preset).run()
+        assert app.selectbox(key="visit").value == index
+        click("Run workflow")
+        result = app.session_state["result"]
+        assert result["decision"]["outcome"] == outcome
+        assert any(f"Visit #{index} · Mock customer {index:02} · Attempt" in c.value for c in app.caption)
+        assert call_runs.find_one({"_id": result["attempt_id"]})["decisions"][-1]["outcome"] == outcome
+        if index == 1:
+            first_attempt = result["attempt_id"]
+            click("Run workflow")
+            assert app.session_state["result"]["attempt_id"] == first_attempt
+        app.run()
+        assert count("workflow_attempts") == index
+    assert model.invoke.call_count == len(responses)
+    assert [metric.value for metric in app.metric] == ["10", "3", "4", "0", "5"]
+    assert conn.execute("SELECT count(*) AS n FROM visits WHERE status = 'review'").fetchone()["n"] == 4
+    assert conn.execute("SELECT count(*) AS n FROM customers WHERE opted_out_at IS NOT NULL").fetchone()["n"] == 1
+
+    click("Reset demo seed")
+    assert any("Confirm the scoped reset" in error.value for error in app.error)
+    assert count("call_responses") > 0
+
+    conn.execute("CREATE TABLE dashboard_reset_sentinel (value int)")
+    try:
+        conn.execute("INSERT INTO dashboard_reset_sentinel VALUES (42)")
+        next(box for box in app.checkbox if box.label.startswith("I confirm")).check()
+        click("Reset demo seed")
+        assert any("Demo seed restored" in message.value for message in app.success)
+        assert count("visits") == 10 and count("technicians") == 3 and count("waitlist_entries") == 4
+        assert count("call_responses") == 0 and count("workflow_attempts") == 8
+        assert conn.execute("SELECT DISTINCT status, service_date FROM visits").fetchall() == [
+            {"status": "held", "service_date": day}]
+        assert conn.execute("SELECT opted_out_at FROM customers WHERE opted_out_at IS NOT NULL").fetchall() == []
+        assert conn.execute("SELECT * FROM dashboard_reset_sentinel").fetchone()["value"] == 42
+        assert call_runs.count_documents({}) == 8
+        assert [metric.value for metric in app.metric] == ["10", "3", "4", "0", "0"]
+
+        new_visit = conn.execute("SELECT min(id) AS id FROM visits").fetchone()["id"]
+        assert new_visit > 10
+        replay = workflow.run_call(graph, 1, ["7"], attempt_id=first_attempt)
+        assert replay["replayed"] and replay["decision"]["outcome"] == "invalid_key"
+        conflict = workflow.run_call(graph, new_visit, ["7"], attempt_id=first_attempt)
+        assert conflict["decision"]["outcome"] == "attempt_conflict"
+        assert count("call_responses") == 0 and count("workflow_attempts") == 8
+        assert call_runs.count_documents({}) == 8
+    finally:
+        conn.execute("DROP TABLE dashboard_reset_sentinel")
+        st.cache_resource.clear()

@@ -57,6 +57,9 @@ Both can start from the same booking. The decision node locks the visit and comp
 **Why use lexical retrieval for the FAQ?**
 There are six short entries and no local embedding runtime. Whole-phrase matching with multilingual aliases makes pricing scope easy to inspect and reproduce. It can miss unfamiliar paraphrases, so the workflow abstains on a weak match.
 
+**Why defer vector retrieval now?**
+An embedding runtime and model download would add setup for six entries, and Romanized Hindi recall would need testing. A future similarity ranker could propose sources. The existing price-scope checks, source attribution and abstention would still govern the answer.
+
 **How do you stop a model from inventing a price even when it cites a real source?**
 Python checks the retrieved source ID and the exact approved answer for the selected language. A different amount, unapproved wording, or unsupported question goes to human review. The result keeps both the retrieved IDs and the accepted citation, when there is one.
 

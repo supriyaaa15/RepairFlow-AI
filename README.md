@@ -46,7 +46,28 @@ MongoDB stores a flexible snapshot of each call with transcript turns, extracted
 db.call_runs.find({ "handoff.required": true }, { visit_id: 1, handoff: 1 })
 ```
 
-## Simulate a call
+## Dashboard demo
+
+```powershell
+.\.venv\Scripts\python.exe -m streamlit run app.py --server.address 127.0.0.1
+```
+
+Open `http://127.0.0.1:8501`. The overview, schedule, waitlist, review queue and audit log use the configured PostgreSQL and MongoDB services. Free-text calls require Groq. All customer information, policies and prices are fictional.
+
+For a fresh demonstration, check **I confirm the RepairFlow demo reset** in the sidebar and click **Reset demo seed**. The reset replaces only the mock SQL seed and call events in `repairflow_demo`, while retaining the attempt ledger and MongoDB snapshots. New visits receive new IDs, so an old attempt still refers to its historical visit. The current queue hides handoffs from previous seeds. Use **Include archived attempts** in the audit tab to view them.
+
+Select any of the eight presets and click **Run workflow**. Use **Custom responses** to select an appointment and type one reply per line. Enter `[no answer]` to simulate silence. Submitting the same visit, language and replies twice in a row keeps the existing result. If an operation cannot be verified or its audit write fails, use **Retry the same attempt** to preserve the attempt ID. The review queue is read-only.
+
+To demonstrate a successful confirmation after a reset, choose **Custom responses** and **Mock customer 01**. Submit these two lines, then run **Confirms, then unavailable**, **Unknown repair cost**, and **Stop future calls** on their preset appointments. Finish by showing the review queue and the expandable audit detail. To demonstrate urgent escalation, also run **Burning smell**.
+
+```text
+1
+The washer leaks. Landmark: Blue Gate. Please come at 9 AM.
+```
+
+The complete preset and reset check is `pytest -q tests/test_dashboard.py` with the project environment active.
+
+## Simulate a call from the CLI
 
 ```powershell
 .\.venv\Scripts\python.exe -m repairflow call --response 7 --response
