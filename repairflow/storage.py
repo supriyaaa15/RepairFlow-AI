@@ -67,3 +67,16 @@ def save_call_run(collection, attempt_id, visit_id, *, transcript, extractions, 
 
 def human_handoffs(collection):
     return collection.find({"handoff.required": True})
+
+
+def has_pending_urgent_review(conn, visit_id):
+    ready = conn.execute("SELECT to_regclass('admin_actions') IS NOT NULL AS ready").fetchone()["ready"]
+    unresolved = ("AND NOT EXISTS (SELECT 1 FROM admin_actions m WHERE m.attempt_id = a.attempt_id)"
+                  if ready else "")
+    return conn.execute(
+        """SELECT EXISTS (
+             SELECT 1 FROM workflow_attempts a WHERE a.visit_id = %s
+             AND a.result @> '{"handoff":{"required":true,"priority":"urgent"}}'
+        """ + unresolved + ") AS pending",
+        (visit_id,),
+    ).fetchone()["pending"]

@@ -7,6 +7,7 @@ from unicodedata import normalize
 from .extraction import CLOCK, OPT_OUT, QUALIFIER, SAME_DAY
 from .knowledge import FaqResult
 from .scheduling import available_slots, cancel_visit, confirm_visit, hold_for_review, record_opt_out, reschedule_visit
+from .storage import has_pending_urgent_review
 
 CANCEL = re.compile(
     r"^(?:please\s+|i (?:want|would like) to\s+)?cancel(?:[.!]*$| (?:my|the|tomorrow['’]s) (?:visit|appointment)\b)"
@@ -207,11 +208,19 @@ def decide(conn, state, visit):
     requested = corrected == time_text.casefold().strip(" .।") or TIME_REQUEST.search(source) or same_slot
     if not requested or OTHER_TIME.search(source) or QUALIFIER.search(source) or (hour is None and not same_slot):
         return review("Please give one exact hour on the visit day before the booking can be changed.", "clarification_required")
-    if same_slot or hour == visit["start_hour"]:
+    keep_slot = same_slot or hour == visit["start_hour"]
+    if not keep_slot and action != "reschedule":
+        return review("The preferred time differs from the existing booking. Please confirm that you want to reschedule.",
+                      "clarification_required")
+    if has_pending_urgent_review(conn, visit_id):
+        reason = "An urgent review must be resolved before this visit can be confirmed or moved."
+        if visit["status"] != "review":
+            return review(reason)
+        handoff.update(required=True, reason=reason, priority="normal")
+        return result("human_review", reason)
+    if keep_slot:
         confirm_visit(conn, visit_id)
         return result("confirmed", "The customer accepted the existing appointment window.", slot_id=visit["slot_id"])
-    if action != "reschedule":
-        return review("The preferred time differs from the existing booking. Please confirm that you want to reschedule.", "clarification_required")
 
     target = next((slot for slot in available_slots(conn, visit["service_date"]) if slot["start_hour"] == hour), None)
     if target:

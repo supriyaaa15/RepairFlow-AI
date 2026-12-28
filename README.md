@@ -58,7 +58,19 @@ For a fresh demonstration, check **I confirm the RepairFlow demo reset** in the 
 
 Choose any eligible appointment and load a preset before clicking **Run workflow**. Presets fill only the response script. For **Requested slot is full**, choose an appointment after 9 AM on a date when all 9 AM slots are occupied. The dashboard checks this condition against the schedule. Cancelled and opted-out appointments remain visible with submission disabled. Changing appointments clears the previous result. **Custom responses** accepts one reply per line, and `[no answer]` simulates silence. Submitting the same visit, language and replies twice in a row keeps the existing result. Use **Retry the same attempt** after an audit or verification error.
 
-The read-only review queue shows one row per flagged attempt. **Pending review attempts** counts those rows, so one visit may contribute more than once. An understandable vague time gets a request for a specific time. If the scripted replies leave it unresolved, the original slot stays reserved in review with dispatch withheld.
+The review queue shows one row per unresolved flagged attempt. **Pending review attempts** counts those same rows, so one visit may contribute more than once. If a vague time stays unresolved, the original slot remains reserved in review with dispatch withheld.
+
+### Admin Operations · Phase 1
+
+For an existing demo schema, install the manual audit ledger without reseeding:
+
+```powershell
+.\.venv\Scripts\python.exe -m repairflow init-admin
+```
+
+Open **Admin Operations**, select a pending attempt, and read the original transcript beside the current booking. Select an allowed action and enter an operator reason. A current, version-matched booking hold can be confirmed, cancelled, or moved to an available slot on its original service day. Acknowledgement closes an informational, stale, or legacy nonurgent case without changing the booking. Legacy cases without a recorded hold version cannot change bookings in this phase. An active urgent case cannot be acknowledged. Unresolved urgency or an opt-out blocks confirmation and rescheduling. Cancellation requires a reason and still uses the existing waitlist rules.
+
+The booking change and the manual action commit together. The original SQL attempt and MongoDB snapshot stay intact. Manual actions appear in **Audit log** and remain after a demo reset. Use this mock-only panel locally.
 
 To demonstrate a successful confirmation after a reset, choose **Custom responses** and **Mock customer 01**. Submit these two lines, then run **Confirms, then unavailable**, **Unknown repair cost**, and **Stop future calls** on eligible appointments of your choice. Finish by showing the review queue and the expandable audit detail. To demonstrate urgent escalation, also run **Burning smell**.
 

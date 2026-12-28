@@ -9,6 +9,7 @@ from psycopg import Error as PostgresError
 from psycopg.errors import UndefinedTable
 from pymongo.errors import PyMongoError
 
+from repairflow.admin import pending_reviews, resolve_review, review_actions
 from repairflow.scheduling import available_slots, tomorrow
 from repairflow.seed import seed_database
 from repairflow.storage import DEMO_SCHEMA, mongo_call_runs, postgres_connection
@@ -166,6 +167,72 @@ def simulator(visits, open_nines):
             st.info("Run a scripted call to see its transcript, booking decision, and audit details here.")
 
 
+def admin_panel(cases, visits):
+    st.subheader("Resolve a review case")
+    if not cases:
+        st.info("No pending reviews for the current seed.")
+        return
+
+    by_id = {str(case["attempt_id"]): case for case in cases}
+    selected = st.selectbox("Review attempt", by_id, key="admin_attempt", format_func=lambda key: (
+        f"Visit #{by_id[key]['visit_id']} · {by_id[key]['result']['handoff']['priority'].title()} · {key}"
+    ))
+    case = by_id[selected]
+    visit = next((row for row in visits if row["visit_id"] == case["visit_id"]), None)
+    if visit is None:
+        st.info("This visit is no longer in the current seed.")
+        return
+    st.write(case["result"]["handoff"]["reason"])
+    st.caption(f"{visit['customer']} · {visit['technician']} · {visit['service_date']} · {window(visit)} · {visit['status'].title()}")
+    if visit["review_reason"]:
+        st.caption(f"Current booking hold · {visit['review_reason']}")
+    with st.expander("Original conversation", expanded=True):
+        transcript(case["result"]["transcript"])
+
+    if st.session_state.get("admin_seen", (None,))[0] != selected:
+        st.session_state.admin_seen = (selected, case["version"], uuid4())
+    _, version, action_id = st.session_state.admin_seen
+    if version != case["version"]:
+        st.warning("The booking changed after this case was opened.")
+        if st.button("Reload review"):
+            st.session_state.pop("admin_seen")
+            st.rerun()
+        return
+    actions = review_actions(case)
+    if not actions:
+        st.warning("This urgent case cannot be acknowledged while its reservation is active. The booking stays as it is.")
+        return
+    st.caption("Allowed actions · " + ", ".join(actions))
+    if actions == ("acknowledge",):
+        st.info("This case does not own the current booking hold. Acknowledgement leaves the booking as it is.")
+    draft_key = f"{action_id}_{'_'.join(actions)}"
+    action = st.selectbox("Resolution action", actions, index=None, key=f"admin_action_{draft_key}")
+    target = None
+    if action == "reschedule" and action in actions:
+        try:
+            with postgres_connection() as conn:
+                slots = {row["id"]: row for row in available_slots(conn, visit["service_date"])}
+        except (PostgresError, KeyError):
+            st.error("PostgreSQL could not load replacement slots.")
+            return
+        target = st.selectbox("Replacement slot", slots, index=None, key=f"admin_target_{draft_key}",
+                              format_func=lambda key: f"{slots[key]['technician']} · {window(slots[key])}")
+    with st.form(f"admin_resolution_{draft_key}_{action}"):
+        reason = st.text_area("Operator reason", max_chars=500, key=f"admin_reason_{draft_key}_{action}")
+        if st.form_submit_button("Apply resolution", disabled=action not in actions or (action == "reschedule" and target is None)):
+            try:
+                with postgres_connection() as conn:
+                    result = resolve_review(conn, action_id=action_id, attempt_id=case["attempt_id"],
+                                            version=version, action=action, reason=reason, target_slot_id=target)
+            except ValueError as error:
+                st.error(str(error))
+            except (PostgresError, KeyError):
+                st.error("PostgreSQL could not verify the action. Reload the case before making another decision.")
+            else:
+                st.session_state.admin_result = result
+                st.rerun()
+
+
 def main():
     st.set_page_config(page_title="RepairFlow AI", layout="wide")
     load_dotenv(Path(__file__).resolve().with_name(".env"))
@@ -187,7 +254,7 @@ def main():
                     except (PostgresError, KeyError):
                         st.error("PostgreSQL could not reset the demo. Check the local database setup.")
                     else:
-                        for key in ("request", "result", "preset", "visit", "responses", "language"):
+                        for key in ("request", "result", "preset", "visit", "responses", "language", "admin_seen", "admin_result"):
                             st.session_state.pop(key, None)
                         st.session_state.reset_notice = True
                         st.rerun()
@@ -204,6 +271,11 @@ def main():
                                      w.auto_book_consent AS consent, c.opted_out_at IS NOT NULL AS opted_out
                               FROM waitlist_entries w JOIN customers c ON c.id = w.customer_id
                               ORDER BY w.queued_at, w.id""").fetchall()
+            admin_ready = conn.execute("SELECT to_regclass('admin_actions') IS NOT NULL AS ready").fetchone()["ready"]
+            cases = pending_reviews(conn) if admin_ready else []
+            manual_audit = conn.execute(
+                "SELECT action_id, attempt_id, action, reason, result, recorded_at FROM admin_actions ORDER BY recorded_at DESC"
+            ).fetchall() if admin_ready else []
     except UndefinedTable:
         st.info("The demo schema is empty. Use the confirmed reset in the sidebar to create the seed.")
         return
@@ -219,15 +291,20 @@ def main():
         st.warning("MongoDB is unavailable. Booking data is still available, and a workflow result will report any audit write issue.")
 
     current_ids = {v["visit_id"] for v in visits}
-    handoffs = [doc for doc in (audit or []) if doc["visit_id"] in current_ids and doc["handoff"].get("required")]
+    handoffs = ([{"_id": str(case["attempt_id"]), "visit_id": case["visit_id"], "handoff": case["result"]["handoff"]}
+                 for case in cases] if admin_ready else
+                [doc for doc in (audit or []) if doc["visit_id"] in current_ids and doc["handoff"].get("required")])
     handoffs.sort(key=lambda doc: doc["handoff"]["priority"] != "urgent")
     for col, (label, count) in zip(st.columns(5), (
         ("Visits", len(visits)), ("Technicians", technicians), ("Waitlisted", sum(w["status"] == "waiting" for w in waitlist)),
-        ("Confirmed", sum(v["dispatch_ready"] for v in visits)), ("Pending review attempts", len(handoffs) if audit is not None else "—"),
+        ("Confirmed", sum(v["dispatch_ready"] for v in visits)),
+        ("Pending review attempts", len(handoffs) if admin_ready or audit is not None else "—"),
     )):
         col.metric(label, count)
 
-    call_tab, schedule_tab, queues_tab, audit_tab = st.tabs(["Call simulator", "Technician schedule", "Waitlist & review", "Audit log"])
+    call_tab, schedule_tab, queues_tab, audit_tab, admin_tab = st.tabs(
+        ["Call simulator", "Technician schedule", "Waitlist & review", "Audit log", "Admin Operations"]
+    )
     with call_tab:
         simulator(visits, open_nines)
     with schedule_tab:
@@ -244,7 +321,7 @@ def main():
         st.dataframe(waitlist, hide_index=True)
         st.subheader("Human review queue")
         st.caption("One row per flagged attempt. A visit can have several attempts.")
-        if audit is not None:
+        if admin_ready or audit is not None:
             if handoffs:
                 st.dataframe([{"Attempt": doc["_id"], "Visit": doc["visit_id"], **doc["handoff"]} for doc in handoffs], hide_index=True)
             else:
@@ -265,6 +342,27 @@ def main():
                     st.json(doc, expanded=False)
             else:
                 st.info("No saved call attempts in this view.")
+        if admin_ready:
+            st.subheader("Manual action audit")
+            if manual_audit:
+                entries = {str(row["action_id"]): row for row in manual_audit}
+                key = st.selectbox("Manual action", entries, format_func=lambda id_: (
+                    f"Visit #{entries[id_]['result']['visit_id']} · {entries[id_]['action'].title()} · {id_}"
+                ))
+                entry = entries[key]
+                st.write(entry["reason"])
+                st.caption(f"Source attempt {entry['attempt_id']} · {entry['recorded_at']}")
+                with st.expander("Booking changes"):
+                    st.json(entry["result"], expanded=False)
+            else:
+                st.info("No manual actions have been recorded.")
+    with admin_tab:
+        if result := st.session_state.get("admin_result"):
+            st.success(f"Recorded {result['action']} for visit #{result['visit_id']}.")
+        if admin_ready:
+            admin_panel(cases, visits)
+        else:
+            st.info("Run python -m repairflow init-admin to enable review resolution without resetting the demo.")
 
 
 if __name__ == "__main__":

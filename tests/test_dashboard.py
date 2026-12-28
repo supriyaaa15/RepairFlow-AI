@@ -120,3 +120,59 @@ def test_dashboard_presets_and_scoped_reset(pg, call_runs, monkeypatch):
     finally:
         conn.execute("DROP TABLE dashboard_reset_sentinel")
         st.cache_resource.clear()
+
+
+def test_dashboard_review_action_updates_queue_and_audit(pg, call_runs, monkeypatch):
+    conn, schema, _ = pg
+    connect = storage.postgres_connection
+    model = Mock()
+    model.invoke.return_value = extraction(preferred_time_text="after lunch")
+    graph = workflow.build_workflow(postgres=lambda: connect(schema), mongo=lambda: nullcontext(call_runs), extractor=model)
+    workflow.run_call(graph, 1, ["3", "Come after lunch"])
+    monkeypatch.setattr(storage, "postgres_connection", lambda: connect(schema))
+    monkeypatch.setattr(storage, "mongo_call_runs", lambda: nullcontext(call_runs))
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=30).run()
+    assert not app.exception and app.metric[-1].value == "1"
+    next(widget for widget in app.selectbox if widget.label == "Resolution action").set_value("confirm").run()
+    next(widget for widget in app.text_area if widget.label == "Operator reason").set_value("Confirmed by mock customer")
+    next(widget for widget in app.button if widget.label == "Apply resolution").click().run()
+    assert not app.exception
+    assert app.metric[-1].value == "0" and app.metric[-2].value == "1"
+    assert any("Recorded confirm for visit #1" in message.value for message in app.success)
+    app.run()
+    assert conn.execute("SELECT count(*) AS n FROM admin_actions").fetchone()["n"] == 1
+    assert call_runs.count_documents({"handoff.required": True}) == 1
+
+
+def test_switching_review_cases_clears_draft_and_shows_only_allowed_actions(pg, call_runs, monkeypatch):
+    conn, schema, _ = pg
+    connect = storage.postgres_connection
+    model = Mock()
+    model.invoke.return_value = extraction(preferred_time_text="after lunch")
+    graph = workflow.build_workflow(postgres=lambda: connect(schema), mongo=lambda: nullcontext(call_runs), extractor=model)
+    booking = workflow.run_call(graph, 1, ["3", "Come after lunch"])["attempt_id"]
+    informational = workflow.run_call(graph, 2, ["7", "7"])["attempt_id"]
+    monkeypatch.setattr(storage, "postgres_connection", lambda: connect(schema))
+    monkeypatch.setattr(storage, "mongo_call_runs", lambda: nullcontext(call_runs))
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=30).run()
+
+    def action():
+        return next(widget for widget in app.selectbox if widget.label == "Resolution action")
+
+    def reason():
+        return next(widget for widget in app.text_area if widget.label == "Operator reason")
+
+    assert app.selectbox(key="admin_attempt").value == booking
+    action().set_value("confirm").run()
+    reason().set_value("Draft for visit one")
+    assert action().value == "confirm" and reason().value == "Draft for visit one"
+    app.selectbox(key="admin_attempt").set_value(informational).run()
+    assert not app.exception
+    assert action().options == ["acknowledge"] and action().value is None
+    assert reason().value == ""
+    assert next(widget for widget in app.button if widget.label == "Apply resolution").disabled
+    action().set_value("acknowledge").run()
+    assert not next(widget for widget in app.button if widget.label == "Apply resolution").disabled
+    app.selectbox(key="admin_attempt").set_value(booking).run()
+    assert action().value is None and reason().value == ""
+    assert conn.execute("SELECT count(*) AS n FROM admin_actions").fetchone()["n"] == 0

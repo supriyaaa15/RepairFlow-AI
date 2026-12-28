@@ -8,7 +8,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from .scheduling import tomorrow
-from .seed import seed_database
+from .seed import ADMIN_SQL, seed_database
 from .storage import DEMO_SCHEMA, human_handoffs, mongo_call_runs, postgres_connection
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,6 +21,7 @@ def main():
     seed.add_argument("--reset", action="store_true", help="Replace mock SQL data in repairflow_demo")
     commands.add_parser("schedule", help="Show tomorrow's bookings grouped by technician")
     commands.add_parser("handoffs", help="List saved human review cases in MongoDB")
+    commands.add_parser("init-admin", help="Install the admin audit table in the existing demo schema")
     call = commands.add_parser("call", help="Simulate a call using mock customer replies")
     call.add_argument("--response", action="append", nargs="?", required=True, help="Repeat per turn; omit the value for no answer")
     call.add_argument("--language", choices=("en", "hi"), default="en", help="Language of the simulated agent")
@@ -52,7 +53,12 @@ def main():
         return
 
     with postgres_connection() as conn:
-        if args.command == "seed":
+        if args.command == "init-admin":
+            if conn.execute("SELECT current_schema() AS name").fetchone()["name"] != DEMO_SCHEMA:
+                parser.exit(1, "Seed the RepairFlow demo before installing the admin ledger.\n")
+            conn.execute(ADMIN_SQL.read_text(encoding="utf-8"))
+            print("Admin ledger ready.")
+        elif args.command == "seed":
             service_date = tomorrow()
             try:
                 created = seed_database(conn, DEMO_SCHEMA, service_date, reset=args.reset)

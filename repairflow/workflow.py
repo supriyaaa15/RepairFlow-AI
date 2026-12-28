@@ -116,6 +116,10 @@ def build_workflow(*, postgres=postgres_connection, mongo=mongo_call_runs, extra
                 snapshot = {"transcript": transcript, "extractions": state["extractions"], "handoff": handoff,
                             "decision": decision, "decisions": [*state["decisions"], {"event_id": str(terminal_id), **decision}]}
                 if visit is not None:
+                    if handoff["required"]:
+                        reviewed = load_visit(conn, state["visit_id"])
+                        if reviewed["status"] == "review" and reviewed["version"] != visit["version"]:
+                            snapshot["review_version"] = reviewed["version"]
                     record_attempt_events(conn, state["visit_id"], attempt_id, transcript)
                     kind = "skipped_opt_out" if decision["outcome"] == "contact_suppressed" else "decision"
                     record_call_response(conn, terminal_id, attempt_id, state["visit_id"], kind, reason=decision["reason"])

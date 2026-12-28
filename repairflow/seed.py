@@ -9,7 +9,9 @@ from psycopg import sql
 from .storage import DEMO_SCHEMA
 
 SCHEMA_SQL = Path(__file__).resolve().parents[1] / "sql" / "schema.sql"
-SEED_TABLES = ("workflow_attempts", "call_responses", "visits", "waitlist_entries", "technician_slots", "technicians", "customers")
+ADMIN_SQL = SCHEMA_SQL.with_name("admin_actions.sql")
+HISTORY_TABLES = ("workflow_attempts", "admin_actions")
+SEED_TABLES = (*HISTORY_TABLES, "call_responses", "visits", "waitlist_entries", "technician_slots", "technicians", "customers")
 
 
 def seed_database(conn, schema, service_date, *, reset=False):
@@ -20,10 +22,11 @@ def seed_database(conn, schema, service_date, *, reset=False):
         conn.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(sql.Identifier(schema)))
         conn.execute(sql.SQL("SET LOCAL search_path TO {}").format(sql.Identifier(schema)))
         conn.execute(SCHEMA_SQL.read_text(encoding="utf-8"))
+        conn.execute(ADMIN_SQL.read_text(encoding="utf-8"))
         seeded_date = conn.execute("SELECT min(service_date) AS day FROM ONLY technician_slots").fetchone()["day"]
         if reset:
             tables = sql.SQL(", ").join(sql.SQL("ONLY {}.{}").format(sql.Identifier(schema), sql.Identifier(table))
-                                        for table in SEED_TABLES if table != "workflow_attempts")
+                                        for table in SEED_TABLES if table not in HISTORY_TABLES)
             conn.execute(sql.SQL("TRUNCATE {} RESTRICT").format(tables))
         elif seeded_date is not None:
             if seeded_date != service_date:

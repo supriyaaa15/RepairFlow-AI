@@ -85,3 +85,9 @@ A bare number is deterministic evidence of a time preference during rescheduling
 
 **How did you investigate the mismatch between pytest and the browser?**
 I checked the process serving port 8501 and found it predated the edits. A fresh server logged the interpreter and imported module paths. Browser calls on disposable data then confirmed distinct attempt IDs, no replay, and matching booking and audit records. I replaced the old listener and checked the new server's health.
+
+**Why keep human resolutions in a separate PostgreSQL ledger?**
+The original attempt and MongoDB document show what the automated call recorded. A separate manual action links back to that attempt, records the operator reason and booking changes, and commits in the same transaction as the booking. An audit failure rolls back the booking change.
+
+**How do you prevent a stale operator form from releasing a newer hold?**
+The tab remembers the displayed visit version. The server locks the visit and customer, then compares that version and the version recorded when the attempt placed the hold. It also checks other unresolved urgent cases and the current opt-out. A legacy case has no reliable hold version, so it cannot authorize a booking change.
