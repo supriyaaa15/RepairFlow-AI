@@ -78,7 +78,10 @@ An exact match for a standalone vague rescheduling phrase preserves the customer
 The scheduler only supports moving an existing visit within its original service day. Extraction saves the date phrase separately from the time. A later time-only answer cannot override that date, so the original reservation stays held until the customer explicitly chooses the original day or an operator reviews the case.
 
 **How does the call avoid asking for the same details repeatedly?**
-Each attempt keeps the turns that supplied facts and tracks which follow-up questions it has asked. A later explicit time supersedes an earlier one. Rescheduling an existing visit requires a supported time and uses the existing booking details. A new attempt starts without those conversational facts.
+Each attempt keeps the turns that supplied facts and tracks which follow-up questions it has asked. A later explicit time supersedes an earlier one. Confirmation and rescheduling require an appliance problem, landmark, and supported time. Follow-ups reuse earlier answers from the same attempt and request missing details.
+
+**How would the proposed voice adapter handle a lost response after a booking commit?**
+It would retain the original attempt ID and inputs, verify the PostgreSQL outcome, and replay the recorded result. A repeated webhook would be deduplicated by its provider event ID. If only the MongoDB snapshot failed, the replay could repair it without repeating the booking change.
 
 **Why does a bare number after a date request never move the visit?**
 A bare number is deterministic evidence of a time preference during rescheduling, with no AM or PM or new date implied. The workflow retains the latest explicit date from the attempt, treats the time as ambiguous, and explains the original-service-day restriction when that date needs review.

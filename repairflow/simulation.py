@@ -124,7 +124,8 @@ def detail_turn(state: Conversation, extractor=None):
             if date and date.casefold() not in SAME_DAY:
                 missing = ["service_day"]
             else:
-                missing = [] if "preferred_time_text" in known else ["preferred_time_text"]
+                missing = [field for field in ("appliance_problem", "landmark", "preferred_time_text")
+                           if field not in known]
         outcome = "clarify" if missing else "captured"
         new_questions = [field for field in missing if field not in asked]
         asked.update(new_questions)

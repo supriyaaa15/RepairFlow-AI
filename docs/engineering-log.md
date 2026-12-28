@@ -79,3 +79,9 @@
 - Verification passed 142 standard tests with 12 opt-in checks skipped. Streamlit AppTest submitted a confirmation through the Admin Operations form and verified the schedule, pending count, and manual audit after rerun. A separate headless Chrome walkthrough reached the panel but did not complete successfully within the timebox. All verification used disposable data.
 - The operator's manual walkthrough passed review visibility, manual confirmation, schedule updates, urgent-case protection, and manual auditing. It found that the dropdown could retain a prior case's selection even though the new case's submit button was correctly disabled. The form now lists only the selected case's permitted actions and scopes its draft selection, replacement slot, and operator reason to that case and its current permissions.
 - The focused Streamlit regression passed, including a switch from a pending confirmation draft to an acknowledge-only case. The standard suite passed with 143 passed and 12 opt-in checks skipped.
+
+## Assignment compliance follow-up
+
+- The assignment explicitly asks for the appliance problem, address landmark, and preferred time on confirmations and reschedules. The reschedule path had asked only for the time. Restored all three prompts when needed, preserved details across turns, and kept the original booking in review if required details stayed missing. Safety and unsupported-date branches still take precedence.
+- Documented proposed voice-adapter handling for webhook failures, duplicate events, uncertain recognition, provider outages, database failures, and human fallback alongside the existing integration diagram.
+- The affected suites passed with 97 passed and 7 opt-in checks skipped, including English, Hindi, and Romanized Hindi follow-ups. The full standard suite passed with 147 passed and 12 opt-in checks skipped.

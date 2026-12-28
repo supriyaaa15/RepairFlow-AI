@@ -198,7 +198,7 @@ def decide(conn, state, visit):
     preference = next((item for item in reversed(details) if item["preferred_time_text"]), None)
     if preference and preference["time_precision"] == "ambiguous":
         return review("Please give one exact hour on the visit day before the booking can be changed.", "clarification_required")
-    if not preference or (action == "confirm" and not all(any(item[field] for item in details) for field in ("appliance_problem", "landmark"))):
+    if not preference or not all(any(item[field] for item in details) for field in ("appliance_problem", "landmark")):
         return review("The appliance problem, landmark, or preferred time is still missing.", "clarification_required")
     time_text = preference["preferred_time_text"]
     same_slot = bool(EXISTING.fullmatch(time_text.strip(" .।").casefold()))

@@ -17,8 +17,10 @@ DETAIL_PROMPT = {
     "hi": "कृपया उपकरण की समस्या, पास की कोई पहचान वाली जगह और अपना पसंदीदा समय बताइए।",
 }
 RESCHEDULE_PROMPT = {
-    "en": "I can move the visit within its original service day. What exact time are you available?",
-    "hi": "मैं विज़िट का समय उसी तय दिन में बदल सकता हूँ। उस दिन आप किस निश्चित समय पर उपलब्ध हैं?",
+    "en": "I can move the visit within its original service day. What is wrong with the appliance, "
+          "what is a nearby landmark, and what exact time are you available that day?",
+    "hi": "मैं विज़िट का समय उसी तय दिन में बदल सकता हूँ। उपकरण में क्या समस्या है, "
+          "पास में कौन-सी पहचान वाली जगह है, और उस दिन आप किस निश्चित समय पर उपलब्ध हैं?",
 }
 REPLIES = {
     "cancel": ("I have noted your request to cancel tomorrow’s visit.", "मैंने कल की विज़िट रद्द करने का आपका अनुरोध दर्ज किया है।"),

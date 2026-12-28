@@ -1,145 +1,189 @@
 # RepairFlow AI
 
-RepairFlow AI is a text simulation of repair-visit confirmation and scheduling for the Shramii AI/ML internship assignment. LangGraph connects the keypad simulator, bilingual extraction, deterministic scheduling, grounded FAQ answers, and audit persistence.
+![Python](https://img.shields.io/badge/Python-3776AB?logo=python&logoColor=white)
+![LangGraph](https://img.shields.io/badge/LangGraph-orchestration-24634B)
+![LangChain](https://img.shields.io/badge/LangChain-1C3C3C?logo=langchain&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169E1?logo=postgresql&logoColor=white)
+![MongoDB](https://img.shields.io/badge/MongoDB-146946?logo=mongodb&logoColor=white)
+![Streamlit](https://img.shields.io/badge/Streamlit-dashboard-FF4B4B?logo=streamlit&logoColor=white)
 
-## Local setup
+RepairFlow AI is a local, text-based repair-visit simulator for the Shramii AI/ML internship assignment. It processes keypad and multilingual customer replies, makes guarded scheduling decisions, answers questions from a fictional repair FAQ, and records the outcome for audit and human review. All customer data, prices, and policies are mock data.
 
-Run from the repository root in PowerShell. Python 3.11 is preferred. If uv and Python 3.11 are already available, use `uv venv --python 3.11 .venv`. Otherwise use `py -3.11 -m venv .venv` when the launcher finds Python 3.11, or use the available Python with the command below. Skip creation if `.venv` exists.
+[Quick start](#quick-start) · [Architecture](#architecture) · [Scenario outcomes](#verified-assignment-scenarios) · [Tests and traces](#tests-and-traces) · [Submission assets](#submission-assets)
+
+### Key features
+
+- Scripted keypad and free-text calls in Streamlit or the CLI, with English, Hindi, and Romanized Hindi extraction.
+- Same-day confirmation, cancellation, and rescheduling with PostgreSQL slot protection and consent-based waitlist promotion.
+- Grounded FAQ responses, opt-out enforcement, urgent handoffs, and audited operator resolutions.
+
+## Quick start
+
+Use PowerShell from the repository root. The project was verified with Python **3.13.1**, PostgreSQL **17**, and MongoDB **8.0**. Python 3.11 is the preferred setup when available. PostgreSQL runs separately. Docker Desktop in Linux-container mode supplies MongoDB through [compose.yaml](compose.yaml).
+
+1. Prepare the environment. Skip virtual environment creation if `.venv` already exists.
+
+   ```powershell
+   python -m venv .venv
+   .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+   .\.venv\Scripts\python.exe -m pip check
+   if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+   notepad .env
+   ```
+
+2. Configure the local `.env` using [.env.example](.env.example). Keep the completed file private.
+
+   | Setting | Use |
+   | --- | --- |
+   | `DATABASE_URL` | Authorized PostgreSQL connection URL for a database where your role can create project schemas. |
+   | `MONGODB_URI` | Defaults to `mongodb://127.0.0.1:27017/repairflow` in the example. |
+   | `GROQ_API_KEY`, `GROQ_MODEL` | Live free-text extraction and FAQ generation. The configured default is `openai/gpt-oss-20b`. |
+   | `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT`, `LANGSMITH_TRACING` | Enable remote tracing with the configured workspace. Set `LANGSMITH_TRACING=false` when tracing is unnecessary. |
+   | `LANGSMITH_ENDPOINT`, `LANGSMITH_WORKSPACE_ID` | Match the workspace when required. The verified AWS US API endpoint is `https://aws.api.smith.langchain.com`. |
+
+3. Start MongoDB, check the database connections, seed the mock schedule, and launch Streamlit.
+
+   ```powershell
+   docker --context desktop-linux compose up -d mongo
+   .\.venv\Scripts\python.exe check_setup.py --only postgres
+   .\.venv\Scripts\python.exe check_setup.py --only mongo
+   .\.venv\Scripts\python.exe -m repairflow seed
+   .\.venv\Scripts\python.exe -X utf8 -m streamlit run app.py --server.address 127.0.0.1
+   ```
+
+   Open `http://127.0.0.1:8501`. Use `docker compose up -d mongo` if your active context already points to the Linux engine. Run `check_setup.py` without a filter to check all four services once both provider keys are configured.
+
+The seed creates 10 held visits, 3 technicians, 15 slots, and 4 consenting waitlist entries in `repairflow_demo` for tomorrow in Asia/Kolkata. A same-day seed preserves changes. To enable Admin Operations on an existing schema, run `.\.venv\Scripts\python.exe -m repairflow init-admin`. The dashboard's **Reset demo seed** action requires explicit confirmation and replaces the mock bookings and call events. It retains the attempt ledger, manual actions, and MongoDB snapshots.
+
+### Run a scenario
+
+Select an eligible visit and a preset, or enter one custom reply per line. Use `[no answer]` for silence. For **Requested slot is full**, choose a visit at another hour on a day when every 9 AM slot is occupied. The dashboard checks this precondition.
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m pip check
-if (-not (Test-Path .env)) { Copy-Item .env.example .env }
-notepad .env
-```
-
-Fill `DATABASE_URL` with an authorized PostgreSQL connection string for a database where the role can create project schemas. Add `GROQ_API_KEY` and `LANGSMITH_API_KEY` locally for the provider smoke checks. Keep the `.env` file private. Seeding and tests require only the two database connections.
-
-Start Docker Desktop in Linux container mode and run:
-
-```powershell
-docker --context desktop-linux compose up -d mongo
-.\.venv\Scripts\python.exe check_setup.py
-```
-
-MongoDB uses a named volume and listens on `127.0.0.1:27017` for this local mock demo. Use `--only postgres`, `--only mongo`, `--only groq`, or `--only langsmith` to check an individual service. The Groq check compares structured fields for two mock replies. The LangSmith check submits and reads back one mock trace in the configured project. Any missing credential or failed check produces a nonzero exit code.
-
-## Seed, schedule, and test
-
-```powershell
-.\.venv\Scripts\python.exe -m repairflow seed
 .\.venv\Scripts\python.exe -m repairflow schedule
-.\.venv\Scripts\python.exe -m repairflow handoffs
-.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe -X utf8 -m repairflow call --response 7
 ```
 
-The seed creates 10 held visits, 3 technicians, 15 one-hour slots, and 4 consenting waitlist entries in `repairflow_demo`. Repeating the seed for the same service date preserves mutations. `seed --reset` explicitly replaces the mock bookings and call events in that schema, for example after the service date advances. Run a reset when the simulator is idle. The attempt ledger and MongoDB snapshots retain historical results, and PostgreSQL continues the visit ID sequence. Tests create and clean up their own disposable PostgreSQL schemas and MongoDB collections.
+The example call previews the conversation. Add `--visit-id` with an ID from the schedule to run the transactional workflow. Repeat `--response` for follow-up turns, and use `--language hi` for Hindi agent prompts. For an identical retry, supply the original `--attempt-id`.
 
-PostgreSQL owns bookings, customer contact preferences, and call event IDs, where constraints and transactions protect the schedule. To run the [technician schedule query](sql/tomorrow_schedule.sql) directly, set the SQL session's `search_path` to `repairflow_demo`. The query shows held and review visits with `dispatch_ready = false`. The demo uses 09:00–14:00 in Asia/Kolkata, with one active visit per customer per service day. Rescheduling uses an explicit replacement slot on the same day. Cancelled rows remain available as history.
+## Architecture
 
-Cancellation and successful moves try to fill the released slot with the earliest matching waitlist entry in the same transaction. Eligible customers must have opted in to automatic booking for that hour, have no opt-out, and have no active booking that day. The customer whose visit just changed is excluded from its released slot. Recording an opt-out leaves any existing reservation in place.
+**Stack.** Python, LangGraph for orchestration, LangChain and Groq for structured model calls, Pydantic for response validation, PostgreSQL/Psycopg for transactions, MongoDB/PyMongo for snapshots, Streamlit for the UI, LangSmith for traces, and pytest for verification.
 
-MongoDB stores a flexible snapshot of each call with transcript turns, extracted JSON, decision logs, and handoff details. To find review cases, run the following in the MongoDB database named by `MONGODB_URI`:
+### Implemented workflow
+
+![Implemented RepairFlow AI workflow for text simulation, scheduling, and audit](docs/diagrams/repairflow_implemented_workflow.svg)
+
+| Agent | Responsibility |
+| --- | --- |
+| Calling agent | Runs the text simulation and handles keypad input, including invalid input and silence. |
+| Detail extraction agent | Extracts issue, landmark, time preference, availability, urgency, and opt-out signals from text. Keeps the customer's wording and flags ambiguity. |
+| Scheduling decision agent | Checks consent, the current booking, urgency, and slot availability before changing PostgreSQL state or routing to review. |
+
+[LangGraph](repairflow/workflow.py) loads the visit and checks for replay or suppressed contact. Keypad turns bypass the model. Free-text turns go to extraction, with eligible FAQ questions routed through retrieval. The decision node commits the result and call events in PostgreSQL. The audit or handoff path then saves the conversation snapshot in MongoDB.
+
+### Proposed voice integration
+
+![Proposed RepairFlow AI integration for production voice calls](docs/diagrams/repairflow_proposed_integration.svg)
+
+A production voice adapter could turn inbound call events and speech transcripts into workflow inputs and render replies through speech synthesis. The repository runs text simulation. Voice transport, speech recognition, and synthesis are outside this implementation.
+
+**Proposed failure handling**
+
+| Failure | Proposed response |
+| --- | --- |
+| Webhook delivery | Verify the provider signature and acknowledge only after durably accepting the event. Let the provider retry transient failures with bounded backoff. |
+| Duplicate or out-of-order events | Deduplicate by provider event ID, map the call to a stable attempt ID, and check turn order before acting. Replay committed results for identical requests. |
+| Uncertain speech recognition | Ask the caller to repeat or confirm critical details. Offer keypad input where applicable. Route unresolved or contradictory replies to human review and hold the booking. |
+| Provider outage | Use bounded retries for transient failures. Keep the reservation, record the interruption, and offer a human follow-up through an available channel only when contact is permitted. |
+| Database failure | Withhold booking confirmation until the PostgreSQL commit is verified. Retry with the original attempt ID when the result is uncertain. If MongoDB fails after commit, reconcile the audit by replaying the committed result. |
+| Human fallback | Hand off urgent or repeatedly unclear cases with the transcript, confidence signals, and booking state. Keep dispatch withheld until the case is resolved and respect opt-outs. |
+
+## Data and scheduling guarantees
+
+| Store | Demonstration schema |
+| --- | --- |
+| PostgreSQL | [Base schema](sql/schema.sql) for customers, technicians, slots, visits, waitlist entries, call responses, and workflow attempts. [Admin ledger](sql/admin_actions.sql) for operator decisions. |
+| MongoDB | `call_runs` stores an immutable snapshot per attempt ID with transcript, extractions, decisions, and original handoff metadata. |
+
+Run the [tomorrow schedule query](sql/tomorrow_schedule.sql) in a PostgreSQL session with `SET search_path TO repairflow_demo;`, or use `python -m repairflow schedule` from the project environment. It shows each technician's noncancelled appointments for tomorrow in Asia/Kolkata and marks only confirmed visits as dispatch-ready.
+
+In the MongoDB database selected by `MONGODB_URI`, list recorded handoffs with:
 
 ```javascript
 db.call_runs.find({ "handoff.required": true }, { visit_id: 1, handoff: 1 })
 ```
 
-## Dashboard demo
+The CLI equivalent is `python -m repairflow handoffs`. This is a historical query. The dashboard's Admin Operations queue uses unresolved SQL attempts for the current seed.
+
+- **Capacity.** One-hour slots start from 09:00 through 13:00. Partial unique indexes enforce one noncancelled visit per slot and one per customer per service day. Held and review visits reserve capacity.
+- **Concurrency.** The scheduling transaction locks the visit and customer, checks the visit version, and coordinates slot claims. Cancellation and a successful move attempt to promote the earliest eligible waitlist entry in the same transaction. Promotion checks preferred hours, consent, opt-out, and existing bookings.
+- **Recovery.** PostgreSQL commits scheduling, call events, and the attempt result together. MongoDB audit recovery requires an identical retry with the original attempt ID, visit ID, language, and replies. The retry reuses the committed result and can restore the snapshot without repeating the booking change. Different inputs with the same attempt ID are rejected. There is no automatic background recovery after the process exits.
+
+### Human review and manual audit
+
+**Admin Operations** shows the original transcript, review reason, and current booking. Available actions include confirmation, cancellation, same-day rescheduling, and acknowledgement. Each requires an operator reason. Booking changes require a current, version-matched hold. Eligible informational, stale, and legacy cases can be acknowledged without changing a booking. An unresolved urgent review or an opted-out customer blocks confirmation and rescheduling.
+
+The automated detail agent requests the appliance problem, nearby landmark, and preferred time for confirmation or rescheduling. Follow-ups ask for missing details and keep facts collected earlier in the same conversation. The existing slot remains reserved if required details stay missing.
+
+The booking change and the manual audit row commit together. A resolution is unique per attempt, and repeating the same action ID reuses its result. The original SQL attempt and MongoDB snapshot stay intact. Demo resets preserve manual audit records.
+
+## Verified assignment scenarios
+
+The [compiled-workflow tests](tests/test_workflow.py) and [dashboard tests](tests/test_dashboard.py) cover the eight scenarios using isolated mock data.
+
+| Scenario | Verified outcome |
+| --- | --- |
+| Invalid keypad input `7` | `invalid_key`. The reservation stays held. |
+| No answer | `no_answer`. The reservation stays held. |
+| Confirms, then says they are unavailable | `clarification_required`. The original slot stays reserved in review with dispatch withheld. |
+| Vague time such as “after lunch” | `clarification_required`. The agent asks for an exact time and keeps the original slot in review. |
+| Requested slot is full | `slot_unavailable`. The original slot stays reserved in review. |
+| Burning smell | `human_review` with urgent priority and a safety message. The visit stays reserved with dispatch withheld. |
+| Unknown repair price | `faq_abstained`. The workflow offers human assistance, quotes no price, and keeps the booking as it was. |
+| Stop future calls | `opted_out`. Future automated contact is suppressed while the reservation stays held. |
+
+### Retrieval and grounding
+
+The [fictional knowledge base](data/knowledge.json) uses normalized phrase matching across English, Hindi, and Romanized Hindi. The workflow checks whether a retrieved entry covers the question before generation. Python accepts the generated answer only when its source ID and localized wording match the approved entry. Inspection fees and listed labor are scoped separately. Unknown parts costs, total estimates, weak matches, and unsupported generations lead to abstention rather than a fabricated quote.
+
+## Tests and traces
 
 ```powershell
-.\.venv\Scripts\python.exe -m streamlit run app.py --server.address 127.0.0.1
+.\.venv\Scripts\python.exe -X utf8 -m pytest -q
+.\.venv\Scripts\python.exe -X utf8 -m pytest -q tests/test_workflow.py -k live_groq_workflow --live-groq
 ```
 
-Open `http://127.0.0.1:8501`. The overview, schedule, waitlist, review queue and audit log use the configured PostgreSQL and MongoDB services. Free-text calls require Groq. All customer information, policies and prices are fictional.
+The latest standard suite recorded **147 passed and 12 opt-in checks skipped**. The last focused live workflow run recorded **4 passed**. Standard integration tests use disposable PostgreSQL schemas and MongoDB collections. The [engineering log](docs/engineering-log.md) records the test scope and manual verification.
 
-For a fresh demonstration, check **I confirm the RepairFlow demo reset** in the sidebar and click **Reset demo seed**. The reset replaces only the mock SQL seed and call events in `repairflow_demo`, while retaining the attempt ledger and MongoDB snapshots. New visits receive new IDs, so an old attempt still refers to its historical visit. The current queue hides handoffs from previous seeds. Use **Include archived attempts** in the audit tab to view them.
+| Public LangSmith trace | Outcome |
+| --- | --- |
+| [Successful workflow · 4.79 seconds](https://aws.smith.langchain.com/public/d7f0bafd-908a-4041-ac05-98c69ecaee9d/r/01a2bada-1df0-760d-b7ac-6eb2fbb471cf?start_time=2026-12-28T04%3A13%3A06.417324Z) | Contradictory customer availability, followed by human handoff. |
+| [Failed workflow · 5.52 seconds](https://aws.smith.langchain.com/public/610ea336-4402-4ce5-8ac0-78b15028e11a/r/f10ca7fc-968c-4e83-adc2-4476a05a96ae?start_time=2026-12-27T05%3A01%3A02.660792Z) | Controlled MongoDB audit failure after SQL commit. |
 
-Choose any eligible appointment and load a preset before clicking **Run workflow**. Presets fill only the response script. For **Requested slot is full**, choose an appointment after 9 AM on a date when all 9 AM slots are occupied. The dashboard checks this condition against the schedule. Cancelled and opted-out appointments remain visible with submission disabled. Changing appointments clears the previous result. **Custom responses** accepts one reply per line, and `[no answer]` simulates silence. Submitting the same visit, language and replies twice in a row keeps the existing result. Use **Retry the same attempt** after an audit or verification error.
-
-The review queue shows one row per unresolved flagged attempt. **Pending review attempts** counts those same rows, so one visit may contribute more than once. If a vague time stays unresolved, the original slot remains reserved in review with dispatch withheld.
-
-### Admin Operations · Phase 1
-
-For an existing demo schema, install the manual audit ledger without reseeding:
-
-```powershell
-.\.venv\Scripts\python.exe -m repairflow init-admin
-```
-
-Open **Admin Operations**, select a pending attempt, and read the original transcript beside the current booking. Select an allowed action and enter an operator reason. A current, version-matched booking hold can be confirmed, cancelled, or moved to an available slot on its original service day. Acknowledgement closes an informational, stale, or legacy nonurgent case without changing the booking. Legacy cases without a recorded hold version cannot change bookings in this phase. An active urgent case cannot be acknowledged. Unresolved urgency or an opt-out blocks confirmation and rescheduling. Cancellation requires a reason and still uses the existing waitlist rules.
-
-The booking change and the manual action commit together. The original SQL attempt and MongoDB snapshot stay intact. Manual actions appear in **Audit log** and remain after a demo reset. Use this mock-only panel locally.
-
-To demonstrate a successful confirmation after a reset, choose **Custom responses** and **Mock customer 01**. Submit these two lines, then run **Confirms, then unavailable**, **Unknown repair cost**, and **Stop future calls** on eligible appointments of your choice. Finish by showing the review queue and the expandable audit detail. To demonstrate urgent escalation, also run **Burning smell**.
+## Repository layout
 
 ```text
-1
-The washer leaks. Landmark: Blue Gate. Please come at 9 AM.
+app.py              Streamlit dashboard
+check_setup.py      service smoke checks
+compose.yaml        local MongoDB service
+repairflow/         agents, workflow, scheduling, admin operations, and CLI
+sql/                schema, manual audit ledger, and technician schedule query
+data/               fictional FAQ and 10 JSONL training examples
+tests/              workflow, storage, scheduling, dashboard, and live checks
+docs/               engineering log and interview notes
 ```
 
-Rescheduling an existing visit asks for a supported time on its original service day. A request such as `Kal nahi aa sakta, parso 11 baje bhej do.` records unavailability, the date wording, and the time wording. Explicit date references that the workflow cannot verify against the original day go to review with the reservation held. The conversation uses facts from the current attempt, accepts corrected preferences, and avoids repeating questions it has already asked.
+The **10 JSONL examples** in [data/training.jsonl](data/training.jsonl) are illustrative training data. No model fine-tuning was performed.
 
-Keypad 3 opens with the original-service-day time question in either agent language. A separate reply such as `10` during rescheduling is saved as an ambiguous time. It keeps the earlier date in effect and cannot select a slot. When that date needs review, the transcript explains the service-day limit in the selected language.
+## Limitations and future improvements
 
-The complete preset and reset check is `pytest -q tests/test_dashboard.py` with the project environment active.
+The simulator works within the original service day. The multilingual retriever relies on curated phrases and can miss paraphrases. The dashboard is a local, mock-only tool. Admin Operations covers review resolution and auditing. Proposed production improvements include the voice adapter, operational access controls, and monitoring for audit delivery.
 
-## Simulate a call from the CLI
+## Submission assets
 
-```powershell
-.\.venv\Scripts\python.exe -m repairflow call --response 7 --response
-.\.venv\Scripts\python.exe -m repairflow call --visit-id 1 --response 1 --response 'Actually, I will not be home'
-.\.venv\Scripts\python.exe -X utf8 -m pytest -q tests/test_workflow.py tests/test_extraction.py -k live --live-groq
-```
+- Dashboard screenshots — pending.
+- Three-minute demo video — pending.
+- Final submission report — pending.
 
-Each `--response` adds one mock turn. A final `--response` with no value simulates no answer. `--language hi` uses Hindi prompts. A call without a visit ID previews the conversation in JSON. `--visit-id` runs the transactional scheduling workflow on the mock booking. Replace `1` with an ID from the `schedule` command after a reset. Keypad-only calls bypass Groq. To retry a workflow after an audit error, repeat the exact visit, language, and responses with `--attempt-id` set to the UUID printed by the first run.
-
-Free-text extraction uses `GROQ_MODEL` and `GROQ_API_KEY`. Its output preserves the original message and separates the stated time phrase from its precision. Even an explicit time is a preference the scheduler must validate. Ordinary pytest runs use mocked model responses. The [JSONL samples](data/training.jsonl) use the same extraction schema and are examples for submission.
-
-### Decision flow and replay
-
-```mermaid
-flowchart LR
-    Load[Load attempt or check contact preference] -->|new call| Call[Calling agent]
-    Call -->|free text| Detail[Detail agent]
-    Detail -->|more replies| Call
-    Call -->|keypad or no answer| Decision[Decision and SQL transaction]
-    Detail -->|replies exhausted| Decision
-    Load -->|contact skipped| Decision
-    Decision --> Audit[MongoDB audit]
-    Decision --> Handoff[Human review queue]
-    Detail -->|question| FAQ[Retrieve and verify FAQ answer]
-    FAQ --> Decision
-    Load -->|exact replay| Saved[Reuse saved outcome and retry audit]
-```
-
-An opt-out stops future automated calls and preserves the reservation on its own. An explicit, unambiguous cancellation combined with an opt-out commits both actions. Urgent or contradictory replies keep the reservation under review while the opt-out still takes effect. The scheduler uses the keypad and clear customer wording to authorize changes. A move requires one exact one-hour window on the service day and a free technician. If several technicians are available, the scheduler picks the first in slot order. An unresolved correction, vague time, or full window keeps the original slot reserved with dispatch withheld.
-
-All eight mandatory scenarios have end-to-end coverage. A general repair-cost question retrieves only supported context, abstains when the requested quote is unavailable, and adds the case to human review while preserving the booking. The audit records the original question, retrieved IDs, accepted source ID, answer, and abstention reason. Urgency and explicit opt-out come before FAQ handling.
-
-### FAQ and fictional price list
-
-The [knowledge base](data/knowledge.json) holds six mock policies and prices with stable source IDs. Lexical retrieval matches complete English, Hindi, and Romanized Hindi phrases after Unicode normalization and ranks them by phrase length. Unlisted paraphrases can miss, and overlapping topics cause conservative abstention.
-
-Groq receives eligible retrieved entries and the original question in a structured prompt. A price alias must be the subject of the question. The inspection fee applies to the inspection visit, and the washer drain-filter cleaning rate applies to explicitly requested labor. Parts costs and total repair estimates go to human assistance. Python requires the retrieved source ID and its approved localized wording, and rejects changes to amounts or wording. All listed prices and policies are fictional.
-
-```powershell
-.\.venv\Scripts\python.exe -m repairflow call --visit-id 1 --response 'What is the inspection fee?'
-.\.venv\Scripts\python.exe -m repairflow call --visit-id 1 --response 'How much will the repair cost?'
-.\.venv\Scripts\python.exe -X utf8 -m pytest -q -s tests/test_knowledge.py -k live --live-groq
-.\.venv\Scripts\python.exe -X utf8 -m pytest -q -s tests/test_workflow_traces.py --live-groq
-```
-
-The trace test uses disposable database data, writes a successful FAQ workflow, forces a technical exception in a separate MongoDB audit node, and checks both root runs remotely. Business abstention is an expected committed outcome. The controlled failure throws an exception after the SQL result is committed. Trace links use the configured AWS US workspace.
-
-The two current traces use workspace-only links. For reviewers without workspace access, include redacted screenshots or exported trace evidence showing each run ID, the root result, and the relevant FAQ or audit span. The failed trace includes local traceback paths that should be redacted before sharing. LangSmith public sharing makes the linked run accessible to anyone with the link. [LangSmith trace sharing](https://docs.langchain.com/langsmith/manage-trace)
-
-PostgreSQL commits the attempt result, call events, and any scheduling change together. Two requests using the same attempt ID compete for a unique row, and a different request with that ID is rejected. Distinct calls for the same visit compare its row version under lock before changing the booking. A stale call queues review and preserves the newer booking. MongoDB is written after the SQL commit. A failed MongoDB write is reported in `audit_errors`, and an identical retry rebuilds the snapshot from the committed SQL result, even after a customer has opted out. If the SQL result cannot be verified, the CLI reports `database_error`; retry with the same attempt ID. Concurrent requests may both reach the model before one wins the SQL claim. There is no automatic work after a process exits, and the operator queue does not provide interactive resume. Set `LANGSMITH_TRACING=true` with the existing LangSmith settings to trace the compiled graph.
-
-## Troubleshooting
-
-- **PostgreSQL rejects the connection string.** Use one `DATABASE_URL=` assignment followed by the URI, with the database name in the URI path. The read-only check verifies the requested database after authenticating.
-- **LangSmith returns HTTP 403.** Match `LANGSMITH_ENDPOINT` to the workspace region. This project's workspace is in AWS US, so `LANGSMITH_ENDPOINT=https://aws.api.smith.langchain.com` resolved its 403. For another workspace, use its endpoint and set `LANGSMITH_WORKSPACE_ID` if the key requires it. [LangSmith regional endpoints](https://docs.langchain.com/langsmith/javascript/managed-agents-deploy#select-a-saas-region)
-
-See [the engineering log](docs/engineering-log.md) and [interview preparation](docs/interview.md) for milestone decisions and review notes.
+See the [engineering log](docs/engineering-log.md) and [interview preparation](docs/interview.md) for implementation decisions and review notes.

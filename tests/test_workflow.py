@@ -110,6 +110,31 @@ def test_reschedule_key_prompts_for_original_day(workflow, language, key):
     model.invoke.assert_not_called()
 
 
+@pytest.mark.parametrize(("language", "message", "problem", "clock", "landmark"), [
+    ("en", "Washer leaks. Please come at 12 PM.", "Washer leaks", "12 PM", "Blue Gate"),
+    ("hi", "वॉशर से पानी रिसता है। दोपहर 12 बजे आइए।", "वॉशर से पानी रिसता है", "दोपहर 12 बजे", "नीला गेट"),
+    ("hi", "Washer leak ho raha hai. Dopahar 12 baje aaiye.", "Washer leak ho raha hai", "Dopahar 12 baje", "Neela gate"),
+])
+def test_reschedule_requests_only_missing_details_and_retains_collected_facts(workflow, language, message, problem, clock, landmark):
+    from repairflow.simulation import QUESTIONS
+
+    _, _, model, graph = workflow
+    model.invoke.side_effect = [extraction(appliance_problem=problem, preferred_time_text=clock), extraction(landmark=landmark)]
+    result = run_call(graph, 1, ["3", message, landmark], language=language)
+    locale = 0 if language == "en" else 1
+    assert result["transcript"][4]["text"] == QUESTIONS["landmark"][locale]
+    assert result["decision"]["outcome"] == "rescheduled"
+
+
+def test_reschedule_with_time_but_missing_repair_details_preserves_original_slot(workflow):
+    conn, _, model, graph = workflow
+    model.invoke.return_value = extraction(intent="reschedule", preferred_time_text="12 PM")
+    result = run_call(graph, 1, ["Please reschedule to 12 PM"])
+    assert result["decision"]["outcome"] == "clarification_required"
+    assert "What is wrong with the appliance? What is a nearby landmark?" in result["transcript"][2]["text"]
+    assert conn.execute("SELECT slot_id, status FROM visits WHERE id = 1").fetchone() == {"slot_id": 1, "status": "review"}
+
+
 def test_context_retains_facts_suppresses_repeated_prompts_and_uses_latest_time(workflow):
     _, _, model, graph = workflow
     model.invoke.side_effect = [
