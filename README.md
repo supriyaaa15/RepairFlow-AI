@@ -182,8 +182,7 @@ The simulator works within the original service day. The multilingual retriever 
 
 ## Submission assets
 
-- Dashboard screenshots — pending.
-- Three-minute demo video — pending.
-- Final submission report — pending.
+- [GitHub repository](https://github.com/supriyaaa15/RepairFlow-AI)
+- [Demo video (2 minutes 50 seconds)](https://drive.google.com/file/d/1qe-lpjZgzCAZ00BZnk3EkUZPV-TkeQTL/view?usp=sharing)
 
 See the [engineering log](docs/engineering-log.md) and [interview preparation](docs/interview.md) for implementation decisions and review notes.
